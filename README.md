@@ -120,6 +120,21 @@ curl -fsSL https://raw.githubusercontent.com/soroushse7o/3EVO-dns/main/install-r
 
 This downloads `devdns-linux-amd64.tar.gz` or the arm64 package from the latest release, extracts it, and runs the normal systemd installer. For a private repo/release, either make the release public, set `GITHUB_TOKEN` and fetch the installer with token access, or use the checkout path below. The remote script also accepts `GITHUB_REPO`, `GITHUB_VERSION`, `LISTEN`, and `UPSTREAM`.
 
+If the one-liner fails, do not paste the script into a file unless the URL line is intact. Use the one-liner, or download the script and debug it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soroushse7o/3EVO-dns/main/install-remote.sh -o /tmp/install-remote.sh
+sudo bash -x /tmp/install-remote.sh
+```
+
+Check these first:
+
+- The server must be a normal systemd machine (not a Docker container without systemd as PID 1). Run `ps -p 1 -o comm=`; it should print `systemd`.
+- The installer extracts to `/var/tmp` (falling back to `/tmp`) so a `noexec` `/tmp` does not break execution.
+- The release/version and architecture must exist. `GITHUB_VERSION=v1.0.0` pins the current release; `amd64` means `x86_64`, `arm64` means `aarch64`.
+- If you see `Permission denied` when executing the extracted `install.sh`, `/tmp` or `/var/tmp` is mounted `noexec`; use a checkout with `sudo ./install.sh` or extract to a normal executable path.
+- Send the exact error, especially the last 20 lines from `bash -x`, `journalctl -u devdns.service -n 50 --no-pager`, and `systemctl status devdns.service --no-pager -l`.
+
 ```bash
 cd device-dns-panel
 sudo ./install.sh
