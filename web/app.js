@@ -5,6 +5,7 @@ let devices = [];
 let nodes = [];
 let exits = [];
 let groups = [];
+let rules = [];
 let agents = [];
 let defaultAction = "allow";
 let users = [];
@@ -53,8 +54,9 @@ function showApp() {
   $("login-view").classList.add("hidden");
   $("app-view").classList.remove("hidden");
   $("who").textContent = current ? `${current.username} · ${current.role}` : "";
-    applyRole();
-  }
+  $("who-top").textContent = current ? `${current.username} · ${current.role}` : "";
+  applyRole();
+}
 
 function setError(message) {
   $("login-error").textContent = message || "";
@@ -66,13 +68,55 @@ function canManage() {
 
 function applyRole() {
   const manage = canManage();
+  const hide = (id, hidden) => { const el = $(id); if (el) el.classList.toggle("hidden", hidden); };
   $("device-form").classList.toggle("hidden", !manage);
   $("rule-form").classList.toggle("hidden", !manage);
   $("exit-form").classList.toggle("hidden", !manage);
   $("settings-form").classList.toggle("hidden", !manage);
   $("group-form").classList.toggle("hidden", !manage);
   $("agent-form").classList.toggle("hidden", !manage);
-  $("users-card").classList.toggle("hidden", current?.role !== "admin");
+  hide("users-card", current?.role !== "admin");
+  hide("users-section", current?.role !== "admin");
+  hide("nav-users", current?.role !== "admin");
+  hide("quick-actions", !manage);
+}
+
+function showPanel(name) {
+  const panel = $(name + "-panel");
+  if (!panel) return;
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("hidden", p !== panel));
+  document.querySelectorAll("[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === name));
+  const titles = {
+    overview: "Overview",
+    devices: "Devices",
+    exits: "Exits & agents",
+    policies: "Groups & rules",
+    logs: "Query logs",
+    users: "Users & roles",
+  };
+  $("page-title").textContent = titles[name] || name;
+  if (name === "logs") loadLogs();
+}
+
+function renderOverview() {
+  const block = defaultAction === "block";
+  $("overview-policy").textContent = block ? "Block (whitelist)" : "Allow";
+  $("overview-policy").className = "badge " + (block ? "block" : "allow");
+  $("overview-default").textContent = block ? "Block (whitelist)" : "Allow";
+  $("overview-devices").textContent = devices.length;
+  $("overview-exits").textContent = exits.length;
+  $("overview-groups").textContent = groups.length;
+  const hasPositive = rules.some((r) => ["allow", "proxy", "exit", "l4"].includes(r.action) && r.enabled);
+  const items = [
+    { ok: devices.length > 0, text: devices.length ? `${devices.length} device(s) enrolled` : "No devices yet — add one and copy its enrollment values." },
+    { ok: exits.length > 0, text: exits.length ? `${exits.length} exit(s) configured` : "No exits yet — SmartDNS exit rules need at least one exit." },
+    { ok: agents.length > 0, text: agents.length ? `${agents.length} agent(s) configured` : "No agents yet — optional if you only need SmartDNS DNS answers." },
+    { ok: groups.length > 0, text: groups.length ? `${groups.length} group(s) configured` : "No groups yet — rules can cover the same patterns." },
+    { ok: !block || hasPositive, text: block ? (hasPositive ? "Whitelist mode has allow/proxy/exit/L4 rules." : "Whitelist mode has no allow/proxy/exit/L4 rule yet; unmatched queries will NXDOMAIN.") : "Open resolver: unmatched queries are allowed." },
+  ];
+  $("checklist").innerHTML = items.map((i) => `
+    <div class="checklist-item ${i.ok ? "ok" : "warn"}"><span class="tick">${i.ok ? "✓" : "!"}</span><span>${esc(i.text)}</span></div>
+  `).join("");
 }
 
 function renderStats(s) {
@@ -80,8 +124,11 @@ function renderStats(s) {
     <div class="stat"><span>Devices</span><strong>${s.devices}</strong><small>${canManage() ? "manageable" : "read-only"}</small></div>
     <div class="stat"><span>Queries</span><strong>${Number(s.queries).toLocaleString()}</strong><small>seen by panel</small></div>
     <div class="stat"><span>Blocked</span><strong>${Number(s.blocked).toLocaleString()}</strong><small>NXDOMAIN responses</small></div>
-    <div class="stat"><span>Rules / users</span><strong>${s.rules} / ${s.users}</strong><small>global + device rules</small></div>
-    <div class="stat"><span>Default</span><strong>${defaultAction === "block" ? "Block (whitelist)" : "Allow"}</strong><small>unmatched queries</small></div>
+    <div class="stat"><span>Rules</span><strong>${s.rules}</strong><small>global + device rules</small></div>
+    <div class="stat"><span>Exits</span><strong>${exits.length}</strong><small>SmartDNS destinations</small></div>
+    <div class="stat"><span>Agents</span><strong>${agents.length}</strong><small>mTLS SNI/L4 peers</small></div>
+    <div class="stat"><span>Groups</span><strong>${groups.length}</strong><small>domain patterns</small></div>
+    <div class="stat"><span>Default</span><strong>${defaultAction === "block" ? "Block" : "Allow"}</strong><small>unmatched queries</small></div>
   `;
 }
 
@@ -111,7 +158,8 @@ function renderDevices(list) {
   `).join("");
 }
 
-function renderRules(rules) {
+function renderRules(list) {
+  rules = list;
   const box = $("rules");
   if (!rules.length) {
     box.innerHTML = '<p class="muted">No rules yet. With no rules, all domains are allowed.</p>';
@@ -137,7 +185,7 @@ function renderRules(rules) {
 
 function renderAgents(list) {
   agents = list;
-  const box = $("#agents");
+  const box = $("agents");
   if (!list.length) {
     box.innerHTML = '<p class="muted">No agents yet. Add an agent, issue its certificate, then run the exit agent binary with the cert/key.</p>';
     return;
@@ -161,7 +209,7 @@ function renderAgents(list) {
 
 function renderGroups(list) {
   groups = list;
-  const box = $("#groups");
+  const box = $("groups");
   if (!list.length) {
     box.innerHTML = '<p class="muted">No groups yet. Groups are a convenience layer; explicit rules still win.</p>';
     return;
@@ -207,7 +255,7 @@ function renderNodes(list) {
 
 function renderExits(list) {
   exits = list;
-  const box = $("#exits");
+  const box = $("exits");
   if (!list.length) {
     box.innerHTML = '<p class="muted">No exits yet. Add a separate exit IP for SmartDNS exit rules.</p>';
     return;
@@ -291,14 +339,14 @@ function populateRuleExits(selected = "") {
 }
 
 function populateGroupExits() {
-  const sel = $("#group-exits");
+  const sel = $("group-exits");
   sel.innerHTML = exits.filter((n) => n.enabled).map((n) =>
     `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.address)})</option>`
   ).join("");
 }
 
 function populateAgentExits() {
-  const sel = $("#agent-exit");
+  const sel = $("agent-exit");
   sel.innerHTML = '<option value="">Exit</option>' + exits.filter((n) => n.enabled).map((n) =>
     `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.address)})</option>`
   ).join("");
@@ -374,18 +422,15 @@ async function loadAll() {
   renderExits(exitList);
   renderGroups(groupList);
   renderAgents(agentList);
-  renderStats(summary);
   renderDevices(list);
   renderRules(rules);
   renderNodes(nodeList);
+  if (current?.role === "admin") renderUsers(await api("/api/users"));
   populateRuleDevices();
   populateRuleNodes();
   populateRuleExits();
   populateGroupExits();
   populateAgentExits();
-  if (current?.role === "admin") {
-    renderUsers(await api("/api/users"));
-  }
   $("log-device").innerHTML = '<option value="">All devices</option>' + list.map((d) =>
     `<option value="${esc(d.id)}">${esc(d.name)}</option>`
   ).join("");
@@ -463,7 +508,7 @@ $("login-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("logout").addEventListener("click", async () => {
+$("logout")?.addEventListener("click", async () => {
   try { await api("/api/logout", { method: "POST" }); } catch (_) {}
   current = null;
   showLogin();
@@ -550,9 +595,9 @@ document.addEventListener("click", async (e) => {
     const id = certBtn.closest("[data-id]").dataset.id;
     try {
       const d = await api(`/api/agents/${encodeURIComponent(id)}/certificate`, { method: "POST" });
-      $("#cert-title").textContent = "Agent certificate (shown once)";
-      $("#cert-pre").value = d.cert_pem + "\n" + d.key_pem;
-      $("#cert-modal").classList.remove("hidden");
+      $("cert-title").textContent = "Agent certificate (shown once)";
+      $("cert-pre").value = d.cert_pem + "\n" + d.key_pem;
+      $("cert-modal").classList.remove("hidden");
     } catch (err) {
       toast(err.message);
     }
@@ -635,7 +680,7 @@ $("rule-form").addEventListener("submit", async (e) => {
 
 $("group-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const exitIDs = Array.from($("#group-exits").selectedOptions).map((o) => o.value);
+  const exitIDs = Array.from($("group-exits").selectedOptions).map((o) => o.value);
   if (!exitIDs.length) {
     toast("Choose at least one exit");
     return;
@@ -644,19 +689,19 @@ $("group-form").addEventListener("submit", async (e) => {
     await api("/api/groups", {
       method: "POST",
       body: {
-        name: $("#group-name").value,
-        pattern: $("#group-pattern").value,
-        regex: $("#group-regex").value,
-        geosite: $("#group-geosite").value,
+        name: $("group-name").value,
+        pattern: $("group-pattern").value,
+        regex: $("group-regex").value,
+        geosite: $("group-geosite").value,
         exit_ids: exitIDs,
-        priority: Number($("#group-priority").value || 0),
+        priority: Number($("group-priority").value || 0),
         enabled: true,
       },
     });
-    $("#group-name").value = "";
-    $("#group-pattern").value = "";
-    $("#group-regex").value = "";
-    $("#group-geosite").value = "";
+    $("group-name").value = "";
+    $("group-pattern").value = "";
+    $("group-regex").value = "";
+    $("group-geosite").value = "";
     await loadAll();
     toast("Group added");
   } catch (err) {
@@ -667,8 +712,8 @@ $("group-form").addEventListener("submit", async (e) => {
 $("agent-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    await api("/api/agents", { method: "POST", body: { name: $("#agent-name").value, exit_id: $("#agent-exit").value } });
-    $("#agent-name").value = "";
+    await api("/api/agents", { method: "POST", body: { name: $("agent-name").value, exit_id: $("agent-exit").value } });
+    $("agent-name").value = "";
     await loadAll();
     toast("Agent added. Issue its certificate and run the agent binary.");
   } catch (err) {
@@ -871,6 +916,35 @@ $("users").addEventListener("click", async (e) => {
   } catch (err) {
     toast(err.message);
   }
+});
+
+$("logout-top").addEventListener("click", async () => {
+  try { await api("/api/logout", { method: "POST" }); } catch (_) {}
+  current = null;
+  showLogin();
+});
+
+document.querySelectorAll(".modal").forEach((modal) => {
+  modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") document.querySelectorAll(".modal:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+});
+
+document.querySelectorAll("[data-nav]").forEach((btn) => {
+  btn.addEventListener("click", () => showPanel(btn.dataset.nav));
+});
+
+document.querySelectorAll("[data-jump]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    showPanel(btn.dataset.jump);
+    setTimeout(() => {
+      const target = btn.dataset.jump === "devices" ? "device-name"
+        : btn.dataset.jump === "exits" ? "exit-name"
+        : "rule-pattern";
+      $(target)?.focus();
+    }, 0);
+  });
 });
 
 $("refresh-logs").addEventListener("click", loadLogs);

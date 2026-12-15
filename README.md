@@ -79,6 +79,12 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 - **Data model.** `Data.Version` is now 6 and `Groups` is persisted; old data loads with an empty group list. Groups are additive and do not change existing rules.
 - **Catalog.** `data/catalog/README.md` defines the catalog format/requirements. The 171+ Swiss list is not fabricated here: it must be supplied with source, version, and license; the format is ready to ingest.
 
+### v1.6.1: single-page functional panel
+
+- Replaced the dashboard/sidebar/tabs with one scrolling panel: Devices, Exits & agents, Groups & rules, Query logs and Users. No metrics grid, quick actions, checklist or decorative overview; the page is a working tool, not a showroom.
+- Each section is a clear card with its own form/list. Logins, device enrollment modals, token copy, TOTP/cert modals, logs filters and all API routes are preserved. Admin-only user management is hidden for operators/viewers; viewers can still read the data.
+- Fixed a startup/runtime null reference (`#who`) that left the panel stuck on the login screen. Responsive single-column layout with no horizontal overflow at phone widths; cache-busted static assets.
+
 ### v1.5.1: API v2 settings/logs, ACME renew control, tool fix
 
 - `/api/v2/settings` and `/api/v2/logs` are explicit v2 aliases; `/api/v2/summary` now includes agent count. v1 routes remain.

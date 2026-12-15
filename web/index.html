@@ -3,15 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
   <title>device-dns panel</title>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=1.6.1">
 </head>
 <body>
   <main id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <div class="mark">DD</div>
-      <h1>device-dns</h1>
-      <p class="muted">Personal DNS with device identity, roles, rules and activity.</p>
+      <div class="login-mark">
+        <span class="mark">DD</span>
+        <div>
+          <p class="eyebrow">DNS control plane</p>
+          <h1>Sign in</h1>
+        </div>
+      </div>
+      <p class="muted">Manage devices, exits, groups, rules and query activity.</p>
       <label>Username
         <input id="username" autocomplete="username" required>
       </label>
@@ -21,8 +27,8 @@
       <label>TOTP <span class="muted small">(if enabled)</span>
         <input id="totp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
       </label>
-      <button type="submit">Sign in</button>
-      <p id="login-error" class="error"></p>
+      <button type="submit" class="btn-primary">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
     </form>
   </main>
 
@@ -30,21 +36,23 @@
     <header class="topbar">
       <div class="brand">
         <span class="mark small">DD</span>
-        <div><strong>device-dns</strong><small>personal DNS + device policies</small></div>
+        <div><strong>device-dns</strong><small>DNS control plane</small></div>
       </div>
-      <div class="row">
-        <span id="who" class="muted small"></span>
-        <button id="logout" class="ghost">Sign out</button>
+      <div class="topbar-right">
+        <span id="who" class="hidden"></span>
+        <span id="who-top" class="pill"></span>
+        <span class="status-pill"><span class="status-dot"></span> Service online</span>
+        <button id="logout-top" class="btn-ghost" type="button">Sign out</button>
       </div>
     </header>
 
-    <main>
-      <section id="stats" class="stats"></section>
-
-      <section class="card">
+    <main class="content">
+      <section id="devices-section" class="card">
         <div class="card-head">
-          <h2>Devices</h2>
-          <span class="muted">Each device gets a token, not an IP. Default policy is allow unless a rule blocks.</span>
+          <div>
+            <h2>Devices</h2>
+            <p class="muted">Each device gets a token, not an IP. Add a device, then enroll it with the values shown in the modal.</p>
+          </div>
         </div>
         <form id="device-form" class="inline-form">
           <input id="device-name" placeholder="Device name (e.g. Pixel, Ubuntu, Desktop)" required>
@@ -55,74 +63,67 @@
             <option value="windows">Windows</option>
             <option value="other" selected>Other</option>
           </select>
-          <button type="submit">Add device</button>
+          <button type="submit" class="btn-primary">Add device</button>
         </form>
         <div id="devices" class="stack"></div>
       </section>
 
-      <section class="card">
+      <section id="exits-section" class="card">
         <div class="card-head">
-          <h2>Nodes</h2>
-          <span class="muted">DoH endpoints used by proxy rules. Enabled nodes are tried before fallbacks.</span>
+          <div>
+            <h2>Exits &amp; agents</h2>
+            <p class="muted">Nodes are DoH endpoints for proxy rules. Exits are destination IPs for SmartDNS. Agents run SNI/L4 on their own host with mTLS.</p>
+          </div>
         </div>
+
+        <div class="subhead">Nodes</div>
         <form id="node-form" class="inline-form">
           <input id="node-name" placeholder="Node name (e.g. Home edge)" required>
           <input id="node-url" placeholder="https://node.example.com/dns-query" required>
           <input id="node-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
-          <button type="submit">Add node</button>
+          <button type="submit" class="btn-primary">Add node</button>
         </form>
         <div id="nodes" class="stack"></div>
-      </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Exit nodes</h2>
-          <span class="muted">Separate IPs for SmartDNS exit rules. Point clients at this IP on 443 (or run the exit on 443).</span>
-        </div>
+        <div class="subhead">Exit nodes</div>
         <form id="exit-form" class="inline-form">
           <input id="exit-name" placeholder="Exit name (e.g. EU edge)" required>
           <input id="exit-address" placeholder="192.0.2.10 or 2001:db8::10" required>
           <input id="exit-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
-          <button type="submit">Add exit</button>
+          <button type="submit" class="btn-primary">Add exit</button>
         </form>
         <div id="exits" class="stack"></div>
-      </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Exit agents</h2>
-          <span class="muted">mTLS agents run SNI/L4 on their own exit host. Issue a certificate, then run the agent binary with it.</span>
-        </div>
+        <div class="subhead">Exit agents</div>
         <form id="agent-form" class="inline-form">
           <input id="agent-name" placeholder="Agent name (e.g. Germany edge)" required>
           <select id="agent-exit"><option value="">Exit</option></select>
-          <button type="submit">Add agent</button>
+          <button type="submit" class="btn-primary">Add agent</button>
         </form>
         <div id="agents" class="stack"></div>
       </section>
 
-      <section class="card">
+      <section id="policies-section" class="card">
         <div class="card-head">
-          <h2>Default policy</h2>
-          <span id="policy-state" class="muted"></span>
+          <div>
+            <h2>Groups &amp; rules</h2>
+            <p class="muted">Explicit rules win over groups. Groups are a convenience layer for domain patterns mapped to exits.</p>
+          </div>
         </div>
+
+        <div class="subhead">Default policy</div>
         <form id="settings-form" class="inline-form">
-          <label for="default-action">Unmatched queries</label>
+          <label class="inline-label" for="default-action">Unmatched queries</label>
           <select id="default-action">
             <option value="allow">Allow (open resolver)</option>
             <option value="block">Block (whitelist-only)</option>
           </select>
-          <button id="save-default" type="submit">Save</button>
+          <button id="save-default" type="submit" class="btn-primary">Save</button>
         </form>
-        <p class="muted small">Whitelist-only: only explicit allow/proxy/exit/l4 rules resolve; everything else returns NXDOMAIN. Use this mode for testing and for strict filtering.</p>
-        <p class="muted small">Plain DNS for routers/consoles is enabled at startup with <code>-plain-dns-listen</code> and a source-IP allowlist (<code>-plain-allow-cidrs</code>); it is a listener setting, not a per-rule panel action.</p>
-      </section>
+        <p id="policy-state" class="muted small"></p>
+        <p class="muted small">Whitelist-only: only explicit allow/proxy/exit/l4 rules resolve; everything else returns NXDOMAIN. Use this mode for testing and strict filtering.</p>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Groups</h2>
-          <span class="muted">Domain/wildcard/regex/geosite patterns map to exits. Explicit rules still win over groups.</span>
-        </div>
+        <div class="subhead">Groups</div>
         <form id="group-form" class="grid-form">
           <input id="group-name" placeholder="Group name (e.g. Swiss games)" required>
           <input id="group-pattern" placeholder="domain or wildcard (e.g. *.example.com)">
@@ -130,20 +131,15 @@
           <input id="group-geosite" placeholder="geosite/domains, comma-separated (optional)">
           <select id="group-exits" multiple size="4" aria-label="Group exits"></select>
           <input id="group-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
-          <button type="submit">Add group</button>
+          <button type="submit" class="btn-primary">Add group</button>
         </form>
         <div id="groups" class="stack"></div>
-      </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Rules</h2>
-          <span class="muted">Precedence: device block &gt; device allow &gt; global block &gt; global allow &gt; default allow.</span>
-        </div>
+        <div class="subhead">Rules</div>
         <form id="rule-form" class="grid-form">
           <select id="rule-scope">
-            <option value="global">Global</option>
-            <option value="device">Device</option>
+            <option value="global">Global rule</option>
+            <option value="device">Device rule</option>
           </select>
           <select id="rule-device" disabled>
             <option value="">Device</option>
@@ -170,35 +166,19 @@
           <input id="rule-pattern" placeholder="example.com or *.example.com" required>
           <input id="rule-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
           <input id="rule-note" placeholder="Note (optional)">
-          <button type="submit">Add rule</button>
+          <button type="submit" class="btn-primary">Add rule</button>
         </form>
         <div id="rules" class="stack"></div>
       </section>
 
-      <section id="users-card" class="card hidden">
+      <section id="logs-section" class="card">
         <div class="card-head">
-          <h2>Users &amp; roles</h2>
-          <span class="muted">admin: everything · operator: devices/rules/logs · viewer: read-only</span>
+          <div>
+            <h2>Query logs</h2>
+            <p class="muted">Recent queries, filtered by device or action.</p>
+          </div>
         </div>
-        <form id="user-form" class="inline-form">
-          <input id="user-username" placeholder="username" required>
-          <input id="user-password" type="password" placeholder="password (8+)" required>
-          <select id="user-role">
-            <option value="operator">operator</option>
-            <option value="viewer">viewer</option>
-            <option value="admin">admin</option>
-          </select>
-          <button type="submit">Add user</button>
-        </form>
-        <div id="users" class="stack"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>Recent queries</h2>
-          <span class="muted">Last 200, kept in the local state file.</span>
-        </div>
-        <div class="row">
+        <div class="row log-filters">
           <select id="log-device"><option value="">All devices</option></select>
           <select id="log-action">
             <option value="">All actions</option>
@@ -206,7 +186,7 @@
             <option value="block">block</option>
             <option value="error">error</option>
           </select>
-          <button id="refresh-logs" class="ghost small" type="button">Refresh</button>
+          <button id="refresh-logs" class="btn-ghost small" type="button">Refresh</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -215,70 +195,89 @@
           </table>
         </div>
       </section>
+
+      <section id="users-section" class="card">
+        <div class="card-head">
+          <div>
+            <h2>Users &amp; roles</h2>
+            <p class="muted">admin: everything · operator: devices/rules/logs · viewer: read-only</p>
+          </div>
+        </div>
+        <div id="users-card">
+          <form id="user-form" class="inline-form">
+            <input id="user-username" placeholder="username" required>
+            <input id="user-password" type="password" placeholder="password (8+)" required>
+            <select id="user-role">
+              <option value="operator">operator</option>
+              <option value="viewer">viewer</option>
+              <option value="admin">admin</option>
+            </select>
+            <button type="submit" class="btn-primary">Add user</button>
+          </form>
+          <div id="users" class="stack"></div>
+        </div>
+      </section>
     </main>
   </div>
 
-  <div id="token-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <h2 id="token-title">Device enrollment</h2>
-      <p class="muted">Copy these values now. The token is shown once; store it like a password.</p>
-      <label>Server URL (DoH)
-        <input id="token-server" readonly>
-      </label>
-      <label>Device ID / Basic username
-        <input id="token-username" readonly>
-      </label>
-      <label>Device token / Basic password
-        <input id="token-value" readonly>
-      </label>
-      <div class="row">
-        <button id="copy-server" type="button">Copy URL</button>
-        <button id="copy-token" type="button">Copy token</button>
+  <div id="token-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="token-title">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">Enrollment</p>
+          <h2 id="token-title">Device added</h2>
+        </div>
+        <button id="close-token" class="btn-ghost small" type="button">Close</button>
       </div>
-      <p class="muted small">On a computer/router, run the agent with the URL and token, then point the OS DNS resolver at 127.0.0.1:53. Example:<br>
-              <code id="agent-command"></code>
-            </p>
-            <div id="token-platform-help" class="muted small"></div>
-      <div class="row end">
-        <button id="close-token" type="button" class="ghost">Done</button>
+      <div class="token-grid">
+        <label>DNS server
+          <div class="copy-row"><input id="token-server" readonly><button class="btn-ghost small" id="copy-server" type="button">Copy</button></div>
+        </label>
+        <label>Username / device ID
+          <div class="copy-row"><input id="token-username" readonly><button class="btn-ghost small" type="button" onclick="copy($('#token-username').value, this)">Copy</button></div>
+        </label>
+        <label>Token / password
+          <div class="copy-row"><input id="token-value" readonly><button class="btn-ghost small" id="copy-token" type="button">Copy</button></div>
+        </label>
       </div>
+      <label class="block-label">Agent command
+        <code id="agent-command"></code>
+      </label>
+      <div id="token-platform-help" class="help-block"></div>
     </div>
   </div>
 
-  <div id="totp-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="totp-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="totp-title">
     <div class="modal-card">
-      <h2>TOTP enrollment</h2>
-      <p class="muted">Scan this QR with your authenticator app, or copy the secret. Store it safely; this secret can generate codes.</p>
-      <img id="totp-qr" alt="TOTP QR code" width="220" height="220">
+      <div class="modal-head">
+        <div><p class="eyebrow">Two-factor</p><h2 id="totp-title">TOTP enrollment</h2></div>
+        <button id="close-totp" class="btn-ghost small" type="button">Close</button>
+      </div>
+      <img id="totp-qr" alt="TOTP QR code">
       <label>Secret
-        <input id="totp-secret" readonly>
+        <div class="copy-row"><input id="totp-secret" readonly><button class="btn-ghost small" id="copy-totp-secret" type="button">Copy</button></div>
       </label>
-      <label>otpauth URI
+      <label>Setup URI
         <input id="totp-uri" readonly>
       </label>
-      <div class="row">
-        <button id="copy-totp-secret" type="button">Copy secret</button>
-        <button id="close-totp" type="button" class="ghost">Done</button>
-      </div>
     </div>
   </div>
 
-  <div id="cert-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="cert-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cert-title">
     <div class="modal-card wide">
-      <h2 id="cert-title">Device certificate (DoT/DoQ)</h2>
-      <p class="muted">The private key is shown once. Import both the certificate and key into your DoT/DoQ client, and keep the key safe.</p>
-      <label>Certificate + private key
-        <textarea id="cert-pre" rows="18" spellcheck="false"></textarea>
-      </label>
-      <div class="row">
-        <button id="copy-cert" type="button">Copy certificate + key</button>
-        <button id="close-cert" type="button" class="ghost">Done</button>
+      <div class="modal-head">
+        <div><p class="eyebrow">Certificate</p><h2 id="cert-title">Device certificate (DoT/DoQ)</h2></div>
+        <button id="close-cert" class="btn-ghost small" type="button">Close</button>
       </div>
+      <label class="block-label">Certificate and private key (shown once)
+        <textarea id="cert-pre" readonly></textarea>
+      </label>
+      <div class="row end"><button id="copy-cert" class="btn-primary" type="button">Copy</button></div>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=1.6.1"></script>
 </body>
 </html>

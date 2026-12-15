@@ -16,7 +16,7 @@ import (
 	"github.com/miekg/dns"
 )
 
-const appVersion = "1.5.1"
+const appVersion = "1.6.1"
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8080", "panel/API address (HTTP unless -cert/-key are set)")
