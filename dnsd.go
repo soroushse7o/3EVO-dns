@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -13,18 +15,20 @@ import (
 )
 
 type DohServer struct {
-	store     *Store
-	upstreams []string
-	udpClient *dns.Client
-	tcpClient *dns.Client
+	store      *Store
+	upstreams  []string
+	udpClient  *dns.Client
+	tcpClient  *dns.Client
+	httpClient *http.Client
 }
 
 func NewDohServer(store *Store, upstreams []string) *DohServer {
 	return &DohServer{
-		store:     store,
-		upstreams: upstreams,
-		udpClient: &dns.Client{Net: "udp", Timeout: 3 * time.Second},
-		tcpClient: &dns.Client{Net: "tcp", Timeout: 3 * time.Second},
+		store:      store,
+		upstreams:  upstreams,
+		udpClient:  &dns.Client{Net: "udp", Timeout: 3 * time.Second},
+		tcpClient:  &dns.Client{Net: "tcp", Timeout: 3 * time.Second},
+		httpClient: &http.Client{Timeout: 6 * time.Second},
 	}
 }
 
@@ -121,29 +125,7 @@ func (s *DohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := msg.Question[0]
-	domain := strings.ToLower(strings.TrimSuffix(q.Name, "."))
-	action, ruleID, rulePattern := s.store.Evaluate(domain, device.ID)
-	upstream := ""
-	var resp *dns.Msg
-	var err error
-
-	if action == "block" {
-		resp = blockedResponse(&msg)
-	} else {
-		resp, upstream, err = s.resolve(&msg)
-		if err != nil {
-			resp = new(dns.Msg)
-			resp.SetRcode(&msg, dns.RcodeServerFailure)
-			resp.RecursionAvailable = true
-			action = "error"
-		}
-	}
-
-	if err := s.store.NoteQuery(device, domain, dns.TypeToString[q.Qtype], action, upstream, ruleID, rulePattern); err != nil {
-		log.Printf("persist query log: %v", err)
-	}
-
+	resp := s.answer(&msg, device)
 	w.Header().Set("Content-Type", "application/dns-message")
 	w.WriteHeader(http.StatusOK)
 	buf, err := resp.Pack()
@@ -154,11 +136,92 @@ func (s *DohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf)
 }
 
+func (s *DohServer) answer(msg *dns.Msg, device Device) *dns.Msg {
+	if len(msg.Question) != 1 {
+		resp := new(dns.Msg)
+		resp.SetRcode(msg, dns.RcodeFormatError)
+		resp.RecursionAvailable = true
+		return resp
+	}
+	q := msg.Question[0]
+	domain := strings.ToLower(strings.TrimSuffix(q.Name, "."))
+	action, ruleID, rulePattern := s.store.Evaluate(domain, device.ID)
+	upstream := ""
+	var resp *dns.Msg
+	var err error
+
+	if action == "block" {
+		resp = blockedResponse(msg)
+	} else if action == "proxy" {
+		if resp, upstream, err = s.resolveNode(msg, ruleID); err != nil {
+			// Fall back to the normal upstreams if the node is unavailable.
+			log.Printf("proxy node failed (%s): %v; falling back", ruleID, err)
+			resp, upstream, err = s.resolve(msg)
+			if err != nil {
+				resp = new(dns.Msg)
+				resp.SetRcode(msg, dns.RcodeServerFailure)
+				resp.RecursionAvailable = true
+				action = "error"
+			}
+		}
+	} else {
+		resp, upstream, err = s.resolve(msg)
+		if err != nil {
+			resp = new(dns.Msg)
+			resp.SetRcode(msg, dns.RcodeServerFailure)
+			resp.RecursionAvailable = true
+			action = "error"
+		}
+	}
+
+	if err := s.store.NoteQuery(device, domain, dns.TypeToString[q.Qtype], action, upstream, ruleID, rulePattern); err != nil {
+		log.Printf("persist query log: %v", err)
+	}
+	return resp
+}
+
 func blockedResponse(req *dns.Msg) *dns.Msg {
 	m := new(dns.Msg)
 	m.SetRcode(req, dns.RcodeNameError)
 	m.RecursionAvailable = true
 	return m
+}
+
+func (s *DohServer) resolveNode(msg *dns.Msg, ruleID string) (*dns.Msg, string, error) {
+	rule, ok := s.store.RuleByID(ruleID)
+	if !ok || rule.NodeID == "" {
+		return nil, "", fmt.Errorf("proxy rule has no node")
+	}
+	node, ok := s.store.NodeByID(rule.NodeID)
+	if !ok || !node.Enabled {
+		return nil, "", fmt.Errorf("node %s is unavailable", rule.NodeID)
+	}
+	packed, err := msg.Pack()
+	if err != nil {
+		return nil, "", err
+	}
+	req, err := http.NewRequest(http.MethodPost, node.URL, bytes.NewReader(packed))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("node %s returned HTTP %d", node.Name, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	out := new(dns.Msg)
+	if err := out.Unpack(body); err != nil {
+		return nil, "", err
+	}
+	return out, "node:" + node.Name, nil
 }
 
 func (s *DohServer) resolve(msg *dns.Msg) (*dns.Msg, string, error) {

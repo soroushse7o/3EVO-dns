@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,27 +36,44 @@ type User struct {
 }
 
 type Device struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Platform  string `json:"platform,omitempty"`
-	TokenHash string `json:"token_hash"`
-	Enabled   bool   `json:"enabled"`
-	Created   string `json:"created"`
-	LastSeen  string `json:"last_seen,omitempty"`
-	Queries   int64  `json:"queries"`
-	Blocked   int64  `json:"blocked"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Platform   string `json:"platform,omitempty"`
+	TokenHash  string `json:"token_hash"`
+	CertSHA256 string `json:"cert_sha256,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	Created    string `json:"created"`
+	LastSeen   string `json:"last_seen,omitempty"`
+	Queries    int64  `json:"queries"`
+	Blocked    int64  `json:"blocked"`
 }
 
 type Rule struct {
 	ID       string `json:"id"`
 	Scope    string `json:"scope"` // global | device
 	DeviceID string `json:"device_id,omitempty"`
-	Action   string `json:"action"` // allow | block
+	Action   string `json:"action"` // allow | block | proxy
 	Pattern  string `json:"pattern"`
+	NodeID   string `json:"node_id,omitempty"`
 	Enabled  bool   `json:"enabled"`
 	Priority int    `json:"priority"`
 	Created  string `json:"created"`
 	Note     string `json:"note,omitempty"`
+}
+
+type Node struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"` // DoH endpoint, e.g. https://node.example.com/dns-query
+	Enabled  bool   `json:"enabled"`
+	Priority int    `json:"priority"`
+	Created  string `json:"created"`
+}
+
+type MFA struct {
+	UserID   string `json:"user_id"`
+	Secret   string `json:"secret"`
+	LastStep int64  `json:"last_step,omitempty"`
 }
 
 type LogEntry struct {
@@ -77,13 +95,15 @@ type BlockEntry struct {
 }
 
 type Data struct {
-	Version         int          `json:"version"`
-	AdminHash       string       `json:"admin_hash,omitempty"` // legacy single-admin password
-	Users           []User       `json:"users"`
-	Devices         []Device     `json:"devices"`
-	Rules           []Rule       `json:"rules"`
-	Logs            []LogEntry   `json:"logs"`
-	LegacyBlocklist []BlockEntry `json:"blocklist,omitempty"`
+	Version         int            `json:"version"`
+	AdminHash       string         `json:"admin_hash,omitempty"` // legacy single-admin password
+	Users           []User         `json:"users"`
+	Devices         []Device       `json:"devices"`
+	Rules           []Rule         `json:"rules"`
+	Nodes           []Node         `json:"nodes,omitempty"`
+	MFA             map[string]MFA `json:"mfa,omitempty"`
+	Logs            []LogEntry     `json:"logs"`
+	LegacyBlocklist []BlockEntry   `json:"blocklist,omitempty"`
 }
 
 type Store struct {
@@ -93,11 +113,11 @@ type Store struct {
 }
 
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, data: Data{Version: 2}}
+	s := &Store{path: path, data: Data{Version: 3}}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		if len(bytes.TrimSpace(b)) == 0 {
-			s.data = Data{Version: 2}
+			s.data = Data{Version: 3}
 		} else if err := json.Unmarshal(b, &s.data); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
@@ -112,6 +132,12 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if s.data.Rules == nil {
 		s.data.Rules = []Rule{}
+	}
+	if s.data.Nodes == nil {
+		s.data.Nodes = []Node{}
+	}
+	if s.data.MFA == nil {
+		s.data.MFA = map[string]MFA{}
 	}
 	if s.data.Logs == nil {
 		s.data.Logs = []LogEntry{}
@@ -130,7 +156,7 @@ func OpenStore(path string) (*Store, error) {
 		}
 		s.data.LegacyBlocklist = nil
 	}
-	s.data.Version = 2
+	s.data.Version = 3
 	return s, nil
 }
 
@@ -367,6 +393,17 @@ func (s *Store) UserByID(id string) (User, bool) {
 	return User{}, false
 }
 
+func (s *Store) UserByUsername(username string) (User, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.data.Users {
+		if strings.EqualFold(u.Username, username) {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
 func (s *Store) SetUser(id, role string, active bool) error {
 	if !validRole(role) {
 		return fmt.Errorf("invalid role")
@@ -482,6 +519,32 @@ func (s *Store) AddDevice(name string) (Device, string, error) {
 	return s.AddDeviceWithPlatform(name, "")
 }
 
+func (s *Store) DeviceByID(id string) (Device, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, d := range s.data.Devices {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
+func (s *Store) DeviceByCertSHA(sha string) (Device, bool) {
+	sha = normalizeCertSHA256(sha)
+	if sha == "" {
+		return Device{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, d := range s.data.Devices {
+		if normalizeCertSHA256(d.CertSHA256) == sha {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
 func (s *Store) AddDeviceWithPlatform(name, platform string) (Device, string, error) {
 	p, err := normalizePlatform(platform)
 	if err != nil {
@@ -588,6 +651,21 @@ func (s *Store) UpdateDevice(id string, name string, enabled *bool) (Device, err
 	return s.UpdateDeviceFull(id, name, enabled, nil)
 }
 
+func (s *Store) SetDeviceCert(id, certSHA256 string) (Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Devices {
+		if s.data.Devices[i].ID == id {
+			s.data.Devices[i].CertSHA256 = strings.ToLower(strings.TrimSpace(certSHA256))
+			if err := s.lockedSave(); err != nil {
+				return Device{}, err
+			}
+			return s.data.Devices[i], nil
+		}
+	}
+	return Device{}, fmt.Errorf("device not found")
+}
+
 func (s *Store) UpdateDeviceFull(id string, name string, enabled *bool, platform *string) (Device, error) {
 	var p string
 	if platform != nil {
@@ -650,6 +728,10 @@ func (s *Store) DeleteDevice(id string) error {
 }
 
 func (s *Store) AddRule(scope, deviceID, action, pattern, note string, priority int) (Rule, error) {
+	return s.AddRuleFull(scope, deviceID, action, pattern, "", note, priority)
+}
+
+func (s *Store) AddRuleFull(scope, deviceID, action, pattern, nodeID, note string, priority int) (Rule, error) {
 	scope = strings.ToLower(strings.TrimSpace(scope))
 	action = strings.ToLower(strings.TrimSpace(action))
 	pattern = strings.ToLower(strings.TrimSpace(pattern))
@@ -662,8 +744,14 @@ func (s *Store) AddRule(scope, deviceID, action, pattern, note string, priority 
 	if scope == "global" {
 		deviceID = ""
 	}
-	if action != "allow" && action != "block" {
-		return Rule{}, fmt.Errorf("action must be allow or block")
+	if action != "allow" && action != "block" && action != "proxy" {
+		return Rule{}, fmt.Errorf("action must be allow, block or proxy")
+	}
+	if action == "proxy" && nodeID == "" {
+		return Rule{}, fmt.Errorf("node_id is required for proxy rules")
+	}
+	if action != "proxy" && nodeID != "" {
+		return Rule{}, fmt.Errorf("node_id is only allowed for proxy rules")
 	}
 	if pattern == "" {
 		return Rule{}, fmt.Errorf("pattern is empty")
@@ -688,6 +776,7 @@ func (s *Store) AddRule(scope, deviceID, action, pattern, note string, priority 
 		DeviceID: deviceID,
 		Action:   action,
 		Pattern:  pattern,
+		NodeID:   nodeID,
 		Enabled:  true,
 		Priority: priority,
 		Created:  time.Now().UTC().Format(time.RFC3339),
@@ -696,7 +785,7 @@ func (s *Store) AddRule(scope, deviceID, action, pattern, note string, priority 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, x := range s.data.Rules {
-		if x.Scope == r.Scope && x.DeviceID == r.DeviceID && x.Action == r.Action && x.Pattern == r.Pattern {
+		if x.Scope == r.Scope && x.DeviceID == r.DeviceID && x.Action == r.Action && x.Pattern == r.Pattern && x.NodeID == r.NodeID {
 			return Rule{}, fmt.Errorf("duplicate rule")
 		}
 	}
@@ -713,6 +802,114 @@ func (s *Store) RulesView() []Rule {
 	out := make([]Rule, len(s.data.Rules))
 	copy(out, s.data.Rules)
 	return out
+}
+
+func (s *Store) RuleByID(id string) (Rule, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.data.Rules {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Rule{}, false
+}
+
+func (s *Store) AddNode(name, rawURL string, priority int) (Node, error) {
+	name = strings.TrimSpace(name)
+	rawURL = strings.TrimSpace(rawURL)
+	if name == "" {
+		return Node{}, fmt.Errorf("node name is required")
+	}
+	if len(name) > 120 {
+		return Node{}, fmt.Errorf("node name is too long")
+	}
+	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
+		return Node{}, fmt.Errorf("node URL must start with http:// or https://")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return Node{}, fmt.Errorf("invalid node URL")
+	}
+	if priority < 0 || priority > 1000 {
+		return Node{}, fmt.Errorf("priority must be 0-1000")
+	}
+	n := Node{
+		ID:       randomID(16),
+		Name:     name,
+		URL:      strings.TrimRight(rawURL, "/"),
+		Enabled:  true,
+		Priority: priority,
+		Created:  time.Now().UTC().Format(time.RFC3339),
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.data.Nodes {
+		if x.URL == n.URL {
+			return Node{}, fmt.Errorf("duplicate node URL")
+		}
+	}
+	s.data.Nodes = append(s.data.Nodes, n)
+	if err := s.lockedSave(); err != nil {
+		return Node{}, err
+	}
+	return n, nil
+}
+
+func (s *Store) NodesView() []Node {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Node, len(s.data.Nodes))
+	copy(out, s.data.Nodes)
+	return out
+}
+
+func (s *Store) NodeByID(id string) (Node, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, n := range s.data.Nodes {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return Node{}, false
+}
+
+func (s *Store) SetNodeEnabled(id string, enabled bool) (Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Nodes {
+		if s.data.Nodes[i].ID == id {
+			s.data.Nodes[i].Enabled = enabled
+			if err := s.lockedSave(); err != nil {
+				return Node{}, err
+			}
+			return s.data.Nodes[i], nil
+		}
+	}
+	return Node{}, fmt.Errorf("node not found")
+}
+
+func (s *Store) DeleteNode(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.data.Rules {
+		if r.NodeID == id {
+			return fmt.Errorf("node is referenced by a proxy rule")
+		}
+	}
+	idx := -1
+	for i, n := range s.data.Nodes {
+		if n.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("node not found")
+	}
+	s.data.Nodes = append(s.data.Nodes[:idx], s.data.Nodes[idx+1:]...)
+	return s.lockedSave()
 }
 
 func (s *Store) SetRuleEnabled(id string, enabled bool) (Rule, error) {
@@ -750,7 +947,7 @@ func ruleTier(r Rule, deviceID string) int {
 		return 2
 	}
 	if r.Scope == "global" {
-		if r.Action == "allow" {
+		if r.Action == "allow" || r.Action == "proxy" {
 			return 3
 		}
 		return 4
@@ -758,8 +955,16 @@ func ruleTier(r Rule, deviceID string) int {
 	return 0
 }
 
-// Evaluate returns allow/block and the rule that decided it. Precedence:
-// device block > device allow > global allow > global block > default allow.
+func ruleRank(r Rule) int {
+	if r.Action == "proxy" {
+		return 0
+	}
+	return 1
+}
+
+// Evaluate returns allow/block/proxy and the rule that decided it. Precedence:
+// device block > device allow/proxy > global allow/proxy > global block > default allow.
+// Among allow/proxy rules at the same tier, proxy wins; then lower priority; then creation time.
 func (s *Store) Evaluate(domain, deviceID string) (string, string, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -773,7 +978,9 @@ func (s *Store) Evaluate(domain, deviceID string) (string, string, string) {
 			continue
 		}
 		cur, ok := best[tier]
-		if !ok || r.Priority < cur.Priority || (r.Priority == cur.Priority && r.Created < cur.Created) {
+		if !ok || r.Priority < cur.Priority ||
+			(r.Priority == cur.Priority && (ruleRank(r) < ruleRank(cur) ||
+				(ruleRank(r) == ruleRank(cur) && r.Created < cur.Created))) {
 			best[tier] = r
 		}
 	}

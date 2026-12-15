@@ -19,12 +19,17 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 ## Features
 
 - DoH endpoint with Bearer and Basic auth; every authenticated request is attributed to a device.
+- DoT and DoQ on TCP/UDP 853 with device client certificates (mTLS); SPKI SHA-256 maps to the device, and unauthenticated connections are refused.
+- Multiple DoH nodes and `proxy` rules that route matching domains to a chosen node; node priority and enabled/disabled state.
+- Optional TOTP second factor and optional LDAP user authentication for the panel.
+- Optional ACME (HTTP-01) TLS for the panel/DoH; DoT/DoQ can reuse the ACME cert.
+- OpenAPI document served at `GET /api/openapi.yaml` (and checked by tests).
 - Panel roles:
   - `admin`: users, passwords, devices, rules, logs, summary.
   - `operator`: devices, rules, logs; **not** user management.
   - `viewer`: read-only.
 - Rules: global or per-device, `allow`/`block`, pattern, priority, enabled state, note.
-- Precedence: **device block > device allow > global allow > global block > default allow**. Lower `priority` wins; if priority ties, creation order is the tiebreaker.
+- Precedence: **device block > device allow/proxy > global allow/proxy > global block > default allow**. Lower `priority` wins; if priority ties, proxy beats allow at the same tier, then creation order is the tiebreaker.
 - Default is allow. There is no whitelist-only/default-block mode in this release.
 - Query logs: last 1000 entries with timestamp, device, domain, qtype, action, upstream, and the rule/pattern that produced the decision (`default` if none). Filters by device/action. Device query/blocked counters and last-seen are stored.
 - Atomic JSON persistence (`data.json`): temp file + rename with file/directory fsync; password/token hashes are stored. An empty `data.json` is treated as a new empty store.
@@ -35,6 +40,15 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 - Tools `tools/dnsq` (plain DNS client) and `tools/dohq` (DoH client with Bearer or Basic auth) for verification.
 - `/api/health` unauthenticated liveness endpoint with no sensitive data.
 - Security headers on HTTP responses (CSP, nosniff, frame denial, referrer policy, etc.); no-store for API/DoH responses.
+
+### v1.1: multiple nodes, proxy rules, mTLS DoT/DoQ, TOTP, LDAP, ACME
+
+- **Multiple DoH nodes + proxy rules.** A rule with `action: proxy` and `node_id` sends matching queries to that node's DoH endpoint. Nodes have priority (lower wins); disabled nodes are excluded. Fallback to the normal upstream path is intended when a node is unreachable; monitor/log this because a silent fallback can bypass an intended policy.
+- **DoT (TCP 853) and DoQ (UDP 853) with mTLS.** Each device gets a client certificate issued by the built-in CA. The server maps the leaf certificate's SPKI SHA-256 to `Device.CertSHA256`; unknown/invalid certificates are refused. DoT uses DNS wire format with a 2-byte length prefix; DoQ uses the same length-prefixed DNS messages over QUIC streams.
+- **Device certificate enrollment.** `POST /api/devices/{id}/certificate` (admin) returns a certificate, private key, SPKI SHA-256, and expiry. The key is returned once. Store it in the device/agent secret store.
+- **TOTP.** Optional second factor for panel users. Enrollment returns a QR image, otpauth URI, and secret; login requires `totp` when enabled. Replay within the same 30-second step is rejected.
+- **LDAP.** Optional LDAP/LDAPS authentication for panel logins. The service bind account searches for the user; the supplied user password is then bound. The username must exist and be active in the panel. LDAP is an authentication source only — there is no automatic group/role mapping in this version.
+- **ACME.** Optional `-acme-domain` obtains/renews an HTTPS certificate via HTTP-01 (`certmagic`) and serves the panel/DoH on `-acme-tls-listen`; DoT/DoQ reuse the same certmagic TLS config with mTLS. You must control port 80 and have a real domain (not an IP) for public ACME. If ACME is not configured, use `-cert/-key` or a reverse proxy.
 
 ## Request flow
 
@@ -63,6 +77,13 @@ agent.go                         local DNS agent -> DoH
 policy.go                        rule pattern matching
 policy_test.go                   wildcard/precedence-oriented unit tests
 api_test.go                      end-to-end DoH/API/role/persistence tests
+features_test.go                 DoT/DoQ mTLS, node proxy, TOTP replay, CA, OpenAPI tests
+mfa.go                           TOTP enrollment/verification/replay protection
+ca.go                            private CA for device/server certificates
+ldap.go                          optional LDAP authentication
+acme.go                          optional certmagic HTTP-01 TLS
+docs/openapi.yaml                OpenAPI 3.1 document
+Dockerfile / docker-compose.yml  container image and local stack
 web/                             panel HTML/JS/CSS
 install.sh                       Linux systemd installer/uninstaller
 install-remote.sh                One-line release installer (curl | sudo bash)
@@ -393,6 +414,27 @@ Operational notes:
 - Logs are written synchronously per query. That is fine for personal use; very high query rates may become disk-I/O bound. Batch/queue logs in a higher-throughput deployment.
 - No per-device quota/rate limit in this release.
 
+## Docker and API documentation
+
+A container image is provided for the panel/DoH (and DoT/DoQ when the ports are exposed):
+
+```bash
+docker build -t devdns .
+docker run --rm -p 8080:8080 -p 853:853/tcp -p 853:853/udp -v devdns-data:/data devdns
+```
+
+`docker-compose.yml` defines the same local stack with a named volume. The container runs a non-root user; on ports below 1024 (80/443 for ACME), use a reverse proxy or give the container/process the appropriate capability. DoT/DoQ on 853 does not need that capability.
+
+The complete HTTP API is in `docs/openapi.yaml` (OpenAPI 3.1). It is embedded and served without authentication at `GET /api/openapi.yaml`. Key semantics:
+
+- Device credentials: `Authorization: Bearer <token>` or HTTP Basic `deviceID:token` for DoH.
+- Panel session: `devdns_session` cookie after `POST /api/login`; TOTP is sent as `totp` in the login JSON when enabled.
+- Rules: `scope=device` requires `device_id`; `action=proxy` requires `node_id`; other actions must not include `node_id`.
+- `POST /api/devices/{id}/certificate` is admin-only and returns the private key once.
+- `GET /api/logs` returns recent decisions; it is not a full packet capture.
+
+If you need ACME inside Docker on ports 80/443, either run the container as root with the required capability, use a host reverse proxy (Caddy/nginx) that handles ACME and proxies to 8080, or use the systemd installer. The binary's `-acme-domain` mode expects to bind its own 80/443 ports on the host.
+
 ## Security and limitations
 
 - Device tokens are bearer secrets. Anyone with a device token can resolve through that device and read its logs (if they also have panel access? No: DoH token alone cannot call the panel API; the panel API requires a user session). Rotate tokens if a device is lost/compromised.
@@ -617,3 +659,6 @@ make build
 ---
 
 Security note: this is DNS filtering/control, not a full firewall/antivirus. A device token grants DNS resolution for that device, not arbitrary server/API access. Keep `data.json` private, use HTTPS, rotate tokens, and review rules/logs regularly.
+## License
+
+MIT. See `LICENSE`.

@@ -34,3 +34,6 @@ fresh*.json
 fresh*.log
 fresh*-cookies*.txt
 f2phone.json
+
+devdns-test
+devdns-test~

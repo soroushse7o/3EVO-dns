@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +31,20 @@ func main() {
 	agentInsecure := flag.Bool("agent-insecure", false, "agent: skip TLS verification (development only)")
 	agentBootstrap := flag.String("agent-bootstrap", defaultAgentBootstrap, "agent: bootstrap DNS IP:port used to resolve the DoH hostname (avoid a resolver loop)")
 	agentOnly := flag.Bool("agent-only", false, "run only the local DNS agent (no panel)")
+	dotListen := flag.String("dot-listen", "", "optional DoT (DNS over TLS) TCP listen address, e.g. :853")
+	doqListen := flag.String("doq-listen", "", "optional DoQ (DNS over QUIC) UDP listen address, e.g. :853")
+	caDir := flag.String("ca-dir", "", "directory for the device certificate CA (default: <data-dir>/ca)")
+	tlsName := flag.String("tls-name", "", "extra DNS name for the generated local DoT/DoQ server certificate")
+	ldapURL := flag.String("ldap-url", "", "optional LDAP/LDAPS URL, e.g. ldaps://ldap.example.com:636")
+	ldapBindDN := flag.String("ldap-bind-dn", "", "optional LDAP service bind DN")
+	ldapBindPassword := flag.String("ldap-bind-password", "", "optional LDAP service bind password")
+	ldapUserBase := flag.String("ldap-user-base", "", "LDAP search base for users")
+	ldapUsernameAttribute := flag.String("ldap-username-attribute", "uid", "LDAP attribute containing the username")
+	ldapUserFilter := flag.String("ldap-user-filter", "", "extra LDAP filter appended with AND")
+	acmeDomain := flag.String("acme-domain", "", "optional ACME domain for HTTPS/DoH (HTTP-01, requires port 80)")
+	acmeEmail := flag.String("acme-email", "", "ACME account email")
+	acmeHTTPListen := flag.String("acme-http-listen", ":80", "ACME HTTP-01 listen address")
+	acmeTLSListen := flag.String("acme-tls-listen", ":443", "ACME HTTPS/DoH listen address")
 	flag.Parse()
 
 	if *agentOnly {
@@ -75,6 +92,15 @@ func main() {
 		fmt.Println("note: an active admin exists; admin password flags were ignored")
 	}
 
+	caDirPath := *caDir
+	if caDirPath == "" {
+		caDirPath = filepath.Join(filepath.Dir(*dataPath), "ca")
+	}
+	ca, err := LoadOrCreateCA(caDirPath)
+	if err != nil {
+		log.Fatalf("open device CA: %v", err)
+	}
+
 	upstreams := make([]string, 0, 4)
 	for _, s := range strings.Split(*upstreamsCSV, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -86,7 +112,21 @@ func main() {
 	}
 
 	doh := NewDohServer(store, upstreams)
-	api := newAPI(store)
+	api := newAPIWithCA(store, ca)
+	if *ldapURL != "" {
+		if *ldapUserBase == "" {
+			log.Fatal("-ldap-url requires -ldap-user-base")
+		}
+		api.ldap = &LDAPConfig{
+			URL:               *ldapURL,
+			BindDN:            *ldapBindDN,
+			BindPassword:      *ldapBindPassword,
+			UserBase:          *ldapUserBase,
+			UsernameAttribute: *ldapUsernameAttribute,
+			UserFilter:        *ldapUserFilter,
+		}
+		log.Printf("LDAP login enabled (local users must still exist in the panel)")
+	}
 	if nets, err := parseTrustedProxies(*trustedProxiesCSV); err != nil {
 		log.Fatalf("invalid -trusted-proxy: %v", err)
 	} else if nets != nil {
@@ -97,6 +137,48 @@ func main() {
 	mux.Handle("/dns-query", doh)
 	mux.Handle("/", api.routes())
 
+	var acmeTLS *tls.Config
+	if *acmeDomain != "" {
+		if *acmeEmail == "" {
+			log.Fatal("-acme-domain requires -acme-email")
+		}
+		var err error
+		acmeTLS, err = startACME(*acmeDomain, *acmeEmail, *acmeHTTPListen, *acmeTLSListen, requestSecurity(requestLogger(mux)), caDirPath)
+		if err != nil {
+			log.Fatalf("ACME: %v", err)
+		}
+	}
+
+	if *dotListen != "" || *doqListen != "" {
+		var dotTLS, doqTLS *tls.Config
+		if acmeTLS != nil {
+			dotTLS = mtlsFromBase(acmeTLS, ca, false)
+			doqTLS = mtlsFromBase(acmeTLS, ca, true)
+		} else {
+			serverCert, err := ensureServerTLS(ca, caDirPath, *certFile, *keyFile, *tlsName)
+			if err != nil {
+				log.Fatalf("server TLS: %v", err)
+			}
+			dotTLS = mtlsServerConfig(ca, serverCert, false)
+			doqTLS = mtlsServerConfig(ca, serverCert, true)
+		}
+		if *dotListen != "" {
+			go func() {
+				if err := runDOT(*dotListen, doh, dotTLS, store); err != nil {
+					log.Printf("DoT stopped: %v", err)
+				}
+			}()
+			log.Printf("DoT listening on %s (mTLS client certificates required)", *dotListen)
+		}
+		if *doqListen != "" {
+			go func() {
+				if err := runDOQ(context.Background(), *doqListen, doh, doqTLS, store); err != nil {
+					log.Printf("DoQ stopped: %v", err)
+				}
+			}()
+			log.Printf("DoQ listening on %s (mTLS client certificates required)", *doqListen)
+		}
+	}
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           requestSecurity(requestLogger(mux)),
@@ -106,22 +188,40 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	go func() {
-		if *certFile != "" || *keyFile != "" {
-			if *certFile == "" || *keyFile == "" {
-				log.Fatal("both -cert and -key are required for TLS")
+	if acmeTLS != nil {
+		go func() {
+			log.Printf("panel/HTTPS/DoH on https://%s (ACME)", *acmeTLSListen)
+			tlsSrv := &http.Server{
+				Addr:              *acmeTLSListen,
+				Handler:           requestSecurity(requestLogger(mux)),
+				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       15 * time.Second,
+				WriteTimeout:      30 * time.Second,
+				IdleTimeout:       60 * time.Second,
+				TLSConfig:         acmeTLS,
 			}
-			log.Printf("panel/HTTPS on https://%s", *listen)
-			if err := srv.ListenAndServeTLS(*certFile, *keyFile); err != nil && err != http.ErrServerClosed {
+			if err := tlsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("TLS server: %v", err)
+			}
+		}()
+	} else {
+		go func() {
+			if *certFile != "" || *keyFile != "" {
+				if *certFile == "" || *keyFile == "" {
+					log.Fatal("both -cert and -key are required for TLS")
+				}
+				log.Printf("panel/HTTPS on https://%s", *listen)
+				if err := srv.ListenAndServeTLS(*certFile, *keyFile); err != nil && err != http.ErrServerClosed {
+					log.Fatalf("server: %v", err)
+				}
+				return
+			}
+			log.Printf("panel on http://%s (use -cert/-key, ACME, or a reverse proxy for HTTPS)", *listen)
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatalf("server: %v", err)
 			}
-			return
-		}
-		log.Printf("panel on http://%s (use -cert/-key or a reverse proxy for HTTPS)", *listen)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server: %v", err)
-		}
-	}()
+		}()
+	}
 
 	if *agentServer != "" || *agentToken != "" {
 		if *agentServer == "" || *agentToken == "" {

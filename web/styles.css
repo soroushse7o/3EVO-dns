@@ -227,6 +227,7 @@ tbody tr:hover { background: rgba(255,255,255,.025); }
 }
 .badge.allow { background: rgba(56,217,181,.16); color: var(--accent-2); }
 .badge.block { background: rgba(255,107,129,.16); color: var(--danger); }
+.badge.proxy { background: rgba(91,140,255,.16); color: var(--accent); }
 .badge.error { background: rgba(255,204,102,.16); color: var(--warn); }
 
 .modal {
@@ -249,6 +250,8 @@ tbody tr:hover { background: rgba(255,255,255,.025); }
 .modal-card h2 { margin: 0; }
 .modal-card label { font-weight: 600; }
 .modal-card .row { justify-content: flex-end; }
+.modal-card.wide { width: min(1100px, 100%); }
+.modal-card textarea { width: 100%; min-height: 260px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.45; }
 
 .toast {
   position: fixed;

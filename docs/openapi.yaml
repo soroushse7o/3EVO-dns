@@ -1,0 +1,706 @@
+openapi: 3.1.0
+info:
+  title: 3EVO-dns API
+  version: 1.1.0
+  description: |
+    Local-first personal DNS panel with DoH, DoT/DoQ, multi-node proxy rules,
+    optional TOTP, optional LDAP verification, and optional ACME TLS.
+    Device authentication uses a per-device bearer token or client certificate
+    (mTLS for DoT/DoQ), not source IP.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local HTTP panel/DoH
+  - url: https://dns.example.com
+    description: Public HTTPS/DoH (TLS terminated by app or reverse proxy)
+security:
+  - cookieAuth: []
+tags:
+  - name: session
+  - name: devices
+  - name: rules
+  - name: nodes
+  - name: users
+  - name: logs
+paths:
+  /api/health:
+    get:
+      tags: [session]
+      summary: Liveness/readiness probe
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /api/login:
+    post:
+      tags: [session]
+      summary: Log in and create an admin/session cookie
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Session established
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/logout:
+    post:
+      tags: [session]
+      summary: Destroy the current session
+      responses:
+        '204':
+          description: Logged out
+  /api/me:
+    get:
+      tags: [session]
+      summary: Current user and capability flags
+      responses:
+        '200':
+          description: Current principal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /api/summary:
+    get:
+      tags: [session]
+      summary: Counts and enabled state for the dashboard
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Summary'
+  /api/devices:
+    get:
+      tags: [devices]
+      summary: List devices
+      responses:
+        '200':
+          description: Devices
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Device'
+    post:
+      tags: [devices]
+      summary: Create a device (returns token once)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDeviceRequest'
+      responses:
+        '201':
+          description: Device created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/devices/{id}:
+    patch:
+      tags: [devices]
+      summary: Update a device
+      parameters:
+        - $ref: '#/components/parameters/DeviceID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDeviceRequest'
+      responses:
+        '200':
+          description: Updated device
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [devices]
+      summary: Delete a device
+      parameters:
+        - $ref: '#/components/parameters/DeviceID'
+      responses:
+        '204':
+          description: Deleted
+  /api/devices/{id}/rotate:
+    post:
+      tags: [devices]
+      summary: Rotate the device token
+      parameters:
+        - $ref: '#/components/parameters/DeviceID'
+      responses:
+        '200':
+          description: Device with a new token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCreated'
+  /api/devices/{id}/certificate:
+    post:
+      tags: [devices]
+      summary: Issue/rotate an mTLS client certificate for DoT/DoQ (admin only)
+      description: Returns the private key once. Store it in the device/agent securely.
+      parameters:
+        - $ref: '#/components/parameters/DeviceID'
+      responses:
+        '200':
+          description: Certificate and key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCertificate'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/rules:
+    get:
+      tags: [rules]
+      summary: List firewall/DNS rules
+      responses:
+        '200':
+          description: Rules with resolved node names
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RuleView'
+    post:
+      tags: [rules]
+      summary: Create a rule
+      description: action is allow, block, or proxy. proxy requires node_id.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRuleRequest'
+      responses:
+        '201':
+          description: Rule created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleView'
+  /api/rules/{id}:
+    patch:
+      tags: [rules]
+      summary: Enable/disable a rule
+      parameters:
+        - $ref: '#/components/parameters/RuleID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleView'
+    delete:
+      tags: [rules]
+      summary: Delete a rule
+      parameters:
+        - $ref: '#/components/parameters/RuleID'
+      responses:
+        '204':
+          description: Deleted
+  /api/nodes:
+    get:
+      tags: [nodes]
+      summary: List DoH nodes
+      responses:
+        '200':
+          description: Nodes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Node'
+    post:
+      tags: [nodes]
+      summary: Add a DoH node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateNodeRequest'
+      responses:
+        '201':
+          description: Node created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+  /api/nodes/{id}:
+    patch:
+      tags: [nodes]
+      summary: Enable/disable a node
+      parameters:
+        - $ref: '#/components/parameters/NodeID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+    delete:
+      tags: [nodes]
+      summary: Delete a node
+      parameters:
+        - $ref: '#/components/parameters/NodeID'
+      responses:
+        '204':
+          description: Deleted
+  /api/users:
+    get:
+      tags: [users]
+      summary: List users (admin)
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+    post:
+      tags: [users]
+      summary: Create a user (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /api/users/{id}:
+    patch:
+      tags: [users]
+      summary: Update a user (admin)
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserRequest'
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+    delete:
+      tags: [users]
+      summary: Delete a user (admin)
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '204':
+          description: Deleted
+  /api/users/{id}/password:
+    post:
+      tags: [users]
+      summary: Reset a user password (admin)
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  minLength: 8
+      responses:
+        '204':
+          description: Password reset
+  /api/users/{id}/totp:
+    post:
+      tags: [users]
+      summary: Enroll TOTP for a user (admin)
+      description: Returns otpauth URI and QR PNG; the secret must be shown once.
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '200':
+          description: TOTP enrollment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TOTPEnrollment'
+      '404':
+        $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [users]
+      summary: Disable TOTP for a user (admin)
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '204':
+          description: TOTP disabled
+  /api/logs:
+    get:
+      tags: [logs]
+      summary: Recent query decisions
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: Recent log entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LogEntry'
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: devdns_session
+  parameters:
+    DeviceID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    RuleID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    NodeID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    UserID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing/invalid session or credentials
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Health:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        version:
+          type: string
+        time:
+          type: string
+          format: date-time
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+        totp:
+          type: string
+          description: Required when the user has TOTP enabled
+    Session:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        totp_required:
+          type: boolean
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        active:
+          type: boolean
+        totp_enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    CreateUserRequest:
+      type: object
+      required: [username, password, role]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          minLength: 8
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+    UpdateUserRequest:
+      type: object
+      properties:
+        password:
+          type: string
+          minLength: 8
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        active:
+          type: boolean
+    Summary:
+      type: object
+      properties:
+        devices:
+          type: integer
+        rules:
+          type: integer
+        nodes:
+          type: integer
+        users:
+          type: integer
+        upstreams:
+          type: array
+          items:
+            type: string
+    Device:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        platform:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        active:
+          type: boolean
+    DeviceCreated:
+      allOf:
+        - $ref: '#/components/schemas/Device'
+        - type: object
+          properties:
+            token:
+              type: string
+              description: Plaintext token returned only in this response
+    DeviceCertificate:
+      type: object
+      properties:
+        device_id:
+          type: string
+        cert_pem:
+          type: string
+        key_pem:
+          type: string
+          description: Private key; returned once
+        cert_sha256:
+          type: string
+        not_after:
+          type: string
+          format: date-time
+    CreateDeviceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        platform:
+          type: string
+    UpdateDeviceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        platform:
+          type: string
+        active:
+          type: boolean
+    RuleView:
+      type: object
+      properties:
+        id:
+          type: string
+        scope:
+          type: string
+          enum: [device, global]
+        device_id:
+          type: string
+        action:
+          type: string
+          enum: [allow, block, proxy]
+        pattern:
+          type: string
+        node_id:
+          type: string
+        node_name:
+          type: string
+        note:
+          type: string
+        priority:
+          type: integer
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    CreateRuleRequest:
+      type: object
+      required: [scope, action, pattern]
+      properties:
+        scope:
+          type: string
+          enum: [device, global]
+        device_id:
+          type: string
+          description: Required for device scope
+        action:
+          type: string
+          enum: [allow, block, proxy]
+        pattern:
+          type: string
+        node_id:
+          type: string
+          description: Required for proxy
+        note:
+          type: string
+        priority:
+          type: integer
+    Node:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        url:
+          type: string
+          format: uri
+        priority:
+          type: integer
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    CreateNodeRequest:
+      type: object
+      required: [name, url]
+      properties:
+        name:
+          type: string
+        url:
+          type: string
+          format: uri
+        priority:
+          type: integer
+    LogEntry:
+      type: object
+      properties:
+        ts:
+          type: string
+          format: date-time
+        device_id:
+          type: string
+        qname:
+          type: string
+        qtype:
+          type: string
+        action:
+          type: string
+        rule_id:
+          type: string
+        node_id:
+          type: string
+        status:
+          type: string

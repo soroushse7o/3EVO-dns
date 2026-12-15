@@ -1,0 +1,7 @@
+.git
+.github
+dist
+tmp
+scratch
+*.test
+*.out

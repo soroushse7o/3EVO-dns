@@ -18,6 +18,9 @@
       <label>Password
         <input id="password" type="password" autocomplete="current-password" required>
       </label>
+      <label>TOTP <span class="muted small">(if enabled)</span>
+        <input id="totp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+      </label>
       <button type="submit">Sign in</button>
       <p id="login-error" class="error"></p>
     </form>
@@ -59,6 +62,20 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>Nodes</h2>
+          <span class="muted">DoH endpoints used by proxy rules. Enabled nodes are tried before fallbacks.</span>
+        </div>
+        <form id="node-form" class="inline-form">
+          <input id="node-name" placeholder="Node name (e.g. Home edge)" required>
+          <input id="node-url" placeholder="https://node.example.com/dns-query" required>
+          <input id="node-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
+          <button type="submit">Add node</button>
+        </form>
+        <div id="nodes" class="stack"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>Rules</h2>
           <span class="muted">Precedence: device block &gt; device allow &gt; global block &gt; global allow &gt; default allow.</span>
         </div>
@@ -73,6 +90,10 @@
           <select id="rule-action">
             <option value="block">Block</option>
             <option value="allow">Allow</option>
+            <option value="proxy">Proxy</option>
+          </select>
+          <select id="rule-node" disabled>
+            <option value="">No node</option>
           </select>
           <input id="rule-pattern" placeholder="example.com or *.example.com" required>
           <input id="rule-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
@@ -148,6 +169,38 @@
             <div id="token-platform-help" class="muted small"></div>
       <div class="row end">
         <button id="close-token" type="button" class="ghost">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="totp-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h2>TOTP enrollment</h2>
+      <p class="muted">Scan this QR with your authenticator app, or copy the secret. Store it safely; this secret can generate codes.</p>
+      <img id="totp-qr" alt="TOTP QR code" width="220" height="220">
+      <label>Secret
+        <input id="totp-secret" readonly>
+      </label>
+      <label>otpauth URI
+        <input id="totp-uri" readonly>
+      </label>
+      <div class="row">
+        <button id="copy-totp-secret" type="button">Copy secret</button>
+        <button id="close-totp" type="button" class="ghost">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cert-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide">
+      <h2>Device certificate (DoT/DoQ)</h2>
+      <p class="muted">The private key is shown once. Import both the certificate and key into your DoT/DoQ client, and keep the key safe.</p>
+      <label>Certificate + private key
+        <textarea id="cert-pre" rows="18" spellcheck="false"></textarea>
+      </label>
+      <div class="row">
+        <button id="copy-cert" type="button">Copy certificate + key</button>
+        <button id="close-cert" type="button" class="ghost">Done</button>
       </div>
     </div>
   </div>

@@ -2,6 +2,8 @@ const $ = (id) => document.getElementById(id);
 const $rules = $("rules");
 let current = null;
 let devices = [];
+let nodes = [];
+let users = [];
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
@@ -92,6 +94,7 @@ function renderDevices(list) {
         <small class="muted">last seen ${esc(d.last_seen || "—")}</small>
       </div>
       <div class="row">
+        ${current?.role === "admin" ? '<button class="ghost small" data-action="certificate">DoT cert</button>' : ""}
         ${canManage() ? '<button class="ghost small" data-action="rotate">Rotate token</button>' : ""}
         ${canManage() ? '<button class="danger small" data-action="delete">Delete</button>' : ""}
       </div>
@@ -113,7 +116,7 @@ function renderRules(rules) {
           <strong>${esc(r.pattern)}</strong>
           <small class="muted">${esc(r.scope)}${r.device_name ? " · " + esc(r.device_name) : ""}</small>
         </div>
-        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.note ? " · " + esc(r.note) : ""}</small>
+        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.node_name ? " · node " + esc(r.node_name) : ""}${r.note ? " · " + esc(r.note) : ""}</small>
       </div>
       <div class="row">
               ${canManage() ? `<label class="switch"><input type="checkbox" data-action="rule-toggle" ${r.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${r.enabled ? "enabled" : "disabled"}</span>`}
@@ -123,7 +126,31 @@ function renderRules(rules) {
   `).join("");
 }
 
-function renderUsers(users) {
+function renderNodes(list) {
+  nodes = list;
+  const box = $("nodes");
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">No nodes yet. Add a DoH endpoint, then create a proxy rule.</p>';
+    return;
+  }
+  box.innerHTML = list.map((n) => `
+    <div class="rule" data-id="${esc(n.id)}">
+      <div class="rule-main">
+        <div class="row"><strong>${esc(n.name)}</strong>
+          ${n.enabled ? '<span class="badge allow">enabled</span>' : '<span class="badge block">disabled</span>'}
+        </div>
+        <small class="muted"><code>${esc(n.url)}</code> · priority ${n.priority}</small>
+      </div>
+      <div class="row">
+        ${canManage() ? `<label class="switch"><input type="checkbox" data-action="node-toggle" ${n.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${n.enabled ? "enabled" : "disabled"}</span>`}
+        ${canManage() ? '<button class="danger small" data-action="node-delete">Delete</button>' : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+function renderUsers(list) {
+  users = list;
   const box = $("users");
   if (!users.length) {
     box.innerHTML = '<p class="muted">No users yet.</p>';
@@ -146,6 +173,7 @@ function renderUsers(users) {
         </select>
         <label class="switch"><input type="checkbox" data-action="user-active" ${u.active ? "checked" : ""}><span></span></label>
         ${canManage() ? '<button class="ghost small" data-action="user-password">Reset password</button>' : ""}
+        ${current?.role === "admin" ? `<button class="ghost small" data-action="user-totp">${u.totp_enabled ? "TOTP off" : "TOTP enroll"}</button>` : ""}
         ${canManage() ? '<button class="danger small" data-action="user-delete">Delete</button>' : ""}
       </div>
     </div>
@@ -158,6 +186,19 @@ function populateRuleDevices(selected = "") {
     `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)} (${esc(d.id.slice(0, 8))})</option>`
   ).join("");
   syncRuleDevice();
+}
+
+function populateRuleNodes(selected = "") {
+  const sel = $("rule-node");
+  sel.innerHTML = '<option value="">No node</option>' + nodes.filter((n) => n.enabled).map((n) =>
+    `<option value="${esc(n.id)}" ${n.id === selected ? "selected" : ""}>${esc(n.name)}</option>`
+  ).join("");
+}
+
+function syncRuleAction() {
+  const isProxy = $("rule-action").value === "proxy";
+  $("rule-node").disabled = !isProxy;
+  if (!isProxy) $("rule-node").value = "";
 }
 
 function syncRuleDevice() {
@@ -196,16 +237,19 @@ async function loadLogs() {
 }
 
 async function loadAll() {
-  const [summary, list, rules, logs] = await Promise.all([
+  const [summary, list, rules, logs, nodeList] = await Promise.all([
     api("/api/summary"),
     api("/api/devices"),
     api("/api/rules"),
     api("/api/logs?limit=1"),
+    api("/api/nodes"),
   ]);
   renderStats(summary);
   renderDevices(list);
   renderRules(rules);
+  renderNodes(nodeList);
   populateRuleDevices();
+  populateRuleNodes();
   if (current?.role === "admin") {
     renderUsers(await api("/api/users"));
   }
@@ -230,6 +274,18 @@ function platformHelp(platform, device, token) {
     default:
       return "Enrollment: server " + server + "\nUsername (device ID): " + id + "\nPassword (device token): " + token + "\nUse any DoH client that supports HTTP Basic auth, or run the local agent with these values.";
   }
+}
+
+function showTotp(data) {
+  $("totp-qr").src = data.image;
+  $("totp-secret").value = data.secret;
+  $("totp-uri").value = data.url;
+  $("totp-modal").classList.remove("hidden");
+}
+
+function showCert(data) {
+  $("cert-pre").value = data.cert_pem + "\n\n" + data.key_pem;
+  $("cert-modal").classList.remove("hidden");
 }
 
 function showToken(title, device, token) {
@@ -264,7 +320,7 @@ $("login-form").addEventListener("submit", async (e) => {
   try {
     const me = await api("/api/login", {
       method: "POST",
-      body: { username: $("username").value, password: $("password").value },
+      body: { username: $("username").value, password: $("password").value, totp: $("totp").value },
     });
     current = me;
     showApp();
@@ -297,7 +353,10 @@ $("devices").addEventListener("click", async (e) => {
   if (!btn) return;
   const id = btn.closest("[data-id]").dataset.id;
   try {
-    if (btn.dataset.action === "rotate") {
+    if (btn.dataset.action === "certificate") {
+      const data = await api(`/api/devices/${encodeURIComponent(id)}/certificate`, { method: "POST" });
+      showCert(data);
+    } else if (btn.dataset.action === "rotate") {
       const result = await api(`/api/devices/${encodeURIComponent(id)}/rotate`, { method: "POST" });
       showToken("Token rotated — update the device with the new values", result.device, result.token);
     } else if (btn.dataset.action === "delete") {
@@ -326,6 +385,7 @@ $("rule-scope").addEventListener("change", () => {
   syncRuleDevice();
   if ($("rule-scope").value === "global") $("rule-device").value = "";
 });
+$("rule-action").addEventListener("change", syncRuleAction);
 
 $("rule-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -334,14 +394,66 @@ $("rule-form").addEventListener("submit", async (e) => {
     scope,
     device_id: scope === "device" ? $("rule-device").value : "",
     action: $("rule-action").value,
+    node_id: $("rule-action").value === "proxy" ? $("rule-node").value : "",
     pattern: $("rule-pattern").value,
     priority: Number($("rule-priority").value || 0),
     note: $("rule-note").value,
   };
+  if (body.action === "proxy" && !body.node_id) {
+    toast("Choose a node for a proxy rule");
+    return;
+  }
   try {
     await api("/api/rules", { method: "POST", body });
     $("rule-pattern").value = "";
     $("rule-note").value = "";
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("node-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/nodes", {
+      method: "POST",
+      body: {
+        name: $("node-name").value,
+        url: $("node-url").value,
+        priority: Number($("node-priority").value || 0),
+      },
+    });
+    $("node-name").value = "";
+    $("node-url").value = "";
+    $("node-priority").value = "0";
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("nodes").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const id = btn.closest("[data-id]").dataset.id;
+  try {
+    if (btn.dataset.action === "node-delete") {
+      if (!confirm("Delete this node? Existing proxy rules will be invalidated.")) return;
+      await api(`/api/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
+    }
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("nodes").addEventListener("change", async (e) => {
+  const box = e.target.closest('input[data-action="node-toggle"]');
+  if (!box) return;
+  const id = box.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/nodes/${encodeURIComponent(id)}`, { method: "PATCH", body: { enabled: box.checked } });
     await loadAll();
   } catch (err) {
     toast(err.message);
@@ -414,10 +526,18 @@ $("users").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-action]");
   if (!btn) return;
   const id = btn.closest("[data-id]").dataset.id;
+  const u = users.find((x) => x.id === id);
   try {
     if (btn.dataset.action === "user-delete") {
       if (!confirm("Delete this user?")) return;
       await api(`/api/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+    } else if (btn.dataset.action === "user-totp") {
+      if (u.totp_enabled) {
+        if (!confirm("Disable TOTP for this user? They will need to enroll again.")) return;
+        await api(`/api/users/${encodeURIComponent(id)}/totp`, { method: "DELETE" });
+      } else {
+        showTotp(await api(`/api/users/${encodeURIComponent(id)}/totp`, { method: "POST" }));
+      }
     } else if (btn.dataset.action === "user-password") {
       const pw = prompt("New password for this user (8+ characters):");
       if (!pw) return;
@@ -436,6 +556,11 @@ $("log-action").addEventListener("change", loadLogs);
 $("copy-server").addEventListener("click", (e) => copy($("token-server").value, e.target));
 $("copy-token").addEventListener("click", (e) => copy($("token-value").value, e.target));
 $("close-token").addEventListener("click", () => $("token-modal").classList.add("hidden"));
+
+$("copy-totp-secret").addEventListener("click", (e) => copy($("totp-secret").value, e.target));
+$("close-totp").addEventListener("click", () => $("totp-modal").classList.add("hidden"));
+$("copy-cert").addEventListener("click", (e) => copy($("cert-pre").value, e.target));
+$("close-cert").addEventListener("click", () => $("cert-modal").classList.add("hidden"));
 
 (async function init() {
   try {

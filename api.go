@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pquerna/otp/totp"
 )
 
 type session struct {
@@ -18,6 +23,8 @@ type session struct {
 
 type API struct {
 	store          *Store
+	ca             *CA
+	ldap           *LDAPConfig
 	mu             sync.Mutex
 	sessions       map[string]session
 	login          *loginLimiter
@@ -112,10 +119,15 @@ func parseTrustedProxies(csv string) ([]*net.IPNet, error) {
 }
 
 func newAPI(store *Store) *API {
+	return newAPIWithCA(store, nil)
+}
+
+func newAPIWithCA(store *Store, ca *CA) *API {
 	_, loopback4, _ := net.ParseCIDR("127.0.0.0/8")
 	_, loopback6, _ := net.ParseCIDR("::1/128")
 	return &API{
 		store:          store,
+		ca:             ca,
 		sessions:       map[string]session{},
 		login:          newLoginLimiter(),
 		trustedProxies: []*net.IPNet{loopback4, loopback6},
@@ -179,6 +191,8 @@ type ruleView struct {
 	DeviceName string `json:"device_name,omitempty"`
 	Action     string `json:"action"`
 	Pattern    string `json:"pattern"`
+	NodeID     string `json:"node_id,omitempty"`
+	NodeName   string `json:"node_name,omitempty"`
 	Enabled    bool   `json:"enabled"`
 	Priority   int    `json:"priority"`
 	Created    string `json:"created"`
@@ -186,12 +200,13 @@ type ruleView struct {
 }
 
 type userView struct {
-	ID        string `json:"id"`
-	Username  string `json:"username"`
-	Role      string `json:"role"`
-	Active    bool   `json:"active"`
-	Created   string `json:"created"`
-	LastLogin string `json:"last_login,omitempty"`
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	Role        string `json:"role"`
+	Active      bool   `json:"active"`
+	TotpEnabled bool   `json:"totp_enabled"`
+	Created     string `json:"created"`
+	LastLogin   string `json:"last_login,omitempty"`
 }
 
 func (a *API) deviceView(d Device, rules []Rule) deviceView {
@@ -211,7 +226,7 @@ func (a *API) ruleView(r Rule, devices []Device) ruleView {
 	v := ruleView{
 		ID: r.ID, Scope: r.Scope, DeviceID: r.DeviceID, Action: r.Action,
 		Pattern: r.Pattern, Enabled: r.Enabled, Priority: r.Priority,
-		Created: r.Created, Note: r.Note,
+		Created: r.Created, Note: r.Note, NodeID: r.NodeID,
 	}
 	if r.Scope == "device" {
 		for _, d := range devices {
@@ -221,6 +236,11 @@ func (a *API) ruleView(r Rule, devices []Device) ruleView {
 			}
 		}
 	}
+	if r.NodeID != "" {
+		if n, ok := a.store.NodeByID(r.NodeID); ok {
+			v.NodeName = n.Name
+		}
+	}
 	return v
 }
 
@@ -228,9 +248,10 @@ func (a *API) publicUsers() []userView {
 	users := a.store.UsersView()
 	out := make([]userView, 0, len(users))
 	for _, u := range users {
+		_, mfa := a.store.MFAForUser(u.ID)
 		out = append(out, userView{
 			ID: u.ID, Username: u.Username, Role: u.Role, Active: u.Active,
-			Created: u.Created, LastLogin: u.LastLogin,
+			TotpEnabled: mfa, Created: u.Created, LastLogin: u.LastLogin,
 		})
 	}
 	return out
@@ -315,6 +336,7 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTP     string `json:"totp"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -327,11 +349,49 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many login attempts; try again later")
 		return
 	}
-	u, ok := a.store.Authenticate(in.Username, in.Password)
-	if !ok {
-		a.login.fail(keys...)
-		writeErr(w, http.StatusUnauthorized, "invalid username or password")
-		return
+	var u User
+	if a.ldap != nil {
+		ok, err := a.ldap.Authenticate(in.Username, in.Password)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "ldap authentication error")
+			return
+		}
+		if !ok {
+			a.login.fail(keys...)
+			writeErr(w, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
+		u, ok = a.store.UserByUsername(in.Username)
+		if !ok || !u.Active {
+			a.login.fail(keys...)
+			writeErr(w, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
+	} else {
+		var ok bool
+		u, ok = a.store.Authenticate(in.Username, in.Password)
+		if !ok {
+			a.login.fail(keys...)
+			writeErr(w, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
+	}
+	if mfa, has := a.store.MFAForUser(u.ID); has && mfa.Secret != "" {
+		if in.TOTP == "" {
+			a.login.fail(keys...)
+			writeErr(w, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
+		ok, err := a.store.VerifyMFA(u.ID, in.TOTP)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not verify second factor")
+			return
+		}
+		if !ok {
+			a.login.fail(keys...)
+			writeErr(w, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
 	}
 	a.login.reset(keys...)
 	token, err := randomToken()
@@ -388,7 +448,7 @@ func (a *API) handleSummary(w http.ResponseWriter, r *http.Request, _ User) {
 		blocked += d.Blocked
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version": 2,
+		"version": 3,
 		"devices": len(devices),
 		"rules":   len(rules),
 		"users":   len(users),
@@ -510,6 +570,7 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 		DeviceID string `json:"device_id"`
 		Action   string `json:"action"`
 		Pattern  string `json:"pattern"`
+		NodeID   string `json:"node_id"`
 		Note     string `json:"note"`
 		Priority int    `json:"priority"`
 	}
@@ -523,7 +584,20 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 			return
 		}
 	}
-	rule, err := a.store.AddRule(in.Scope, in.DeviceID, in.Action, in.Pattern, in.Note, in.Priority)
+	if in.Action == "proxy" {
+		if in.NodeID == "" {
+			writeErr(w, http.StatusBadRequest, "node_id is required for proxy rules")
+			return
+		}
+		if _, ok := a.store.NodeByID(in.NodeID); !ok {
+			writeErr(w, http.StatusBadRequest, "node not found")
+			return
+		}
+	} else if in.NodeID != "" {
+		writeErr(w, http.StatusBadRequest, "node_id is only allowed for proxy rules")
+		return
+	}
+	rule, err := a.store.AddRuleFull(in.Scope, in.DeviceID, in.Action, in.Pattern, in.NodeID, in.Note, in.Priority)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -557,6 +631,157 @@ func (a *API) handleDeleteRule(w http.ResponseWriter, r *http.Request, u User) {
 		return
 	}
 	if err := a.store.DeleteRule(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *API) handleIssueCertificate(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if a.ca == nil {
+		writeErr(w, http.StatusServiceUnavailable, "device certificate CA is not configured")
+		return
+	}
+	d, ok := a.store.DeviceByID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "device not found")
+		return
+	}
+	certPEM, keyPEM, sha, notAfter, err := a.ca.IssueClientCert(d.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not issue certificate")
+		return
+	}
+	if _, err := a.store.SetDeviceCert(d.ID, sha); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save certificate fingerprint")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device_id": d.ID,
+		"cert_pem":  string(certPEM),
+		"key_pem":   string(keyPEM),
+		"sha256":    sha,
+		"not_after": notAfter.UTC().Format(time.RFC3339),
+		"note":      "The private key is shown once. Import it in your DoT/DoQ client along with this certificate.",
+	})
+}
+
+func (a *API) handleListNodes(w http.ResponseWriter, r *http.Request, _ User) {
+	writeJSON(w, http.StatusOK, a.store.NodesView())
+}
+
+func (a *API) handleCreateNode(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in struct {
+		Name     string `json:"name"`
+		URL      string `json:"url"`
+		Priority int    `json:"priority"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	n, err := a.store.AddNode(in.Name, in.URL, in.Priority)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+func (a *API) handleToggleNode(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil || in.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	n, err := a.store.SetNodeEnabled(r.PathValue("id"), *in.Enabled)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+func (a *API) handleDeleteNode(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if err := a.store.DeleteNode(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *API) handleEnrollTOTP(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	usr, ok := a.store.UserByID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	key, err := totp.Generate(totp.GenerateOpts{
+		Issuer:      "device-dns",
+		AccountName: usr.Username,
+		Period:      30,
+		Digits:      6,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not generate TOTP secret")
+		return
+	}
+	if err := a.store.SetMFA(usr.ID, key.Secret()); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save TOTP secret")
+		return
+	}
+	img, err := key.Image(256, 256)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not generate QR image")
+		return
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not encode QR image")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":    key.Secret(),
+		"url":       key.URL(),
+		"image":     "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()),
+		"algorithm": "SHA1",
+		"digits":    6,
+		"period":    30,
+	})
+}
+
+func (a *API) handleDisableTOTP(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if _, ok := a.store.UserByID(r.PathValue("id")); !ok {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := a.store.ClearMFA(r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -685,6 +910,7 @@ func (a *API) routes() http.Handler {
 	mux.Handle("POST /api/devices", a.require(RoleOperator, RoleAdmin)(a.handleCreateDevice))
 	mux.Handle("PATCH /api/devices/{id}", a.require(RoleOperator, RoleAdmin)(a.handleUpdateDevice))
 	mux.Handle("POST /api/devices/{id}/rotate", a.require(RoleOperator, RoleAdmin)(a.handleRotateDevice))
+	mux.Handle("POST /api/devices/{id}/certificate", a.require(RoleAdmin)(a.handleIssueCertificate))
 	mux.Handle("DELETE /api/devices/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteDevice))
 
 	mux.Handle("GET /api/rules", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListRules))
@@ -693,11 +919,21 @@ func (a *API) routes() http.Handler {
 	mux.Handle("DELETE /api/rules/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteRule))
 
 	mux.Handle("GET /api/logs", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleLogs))
+	mux.HandleFunc("GET /api/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		w.Write(openapiYAML)
+	})
+	mux.Handle("GET /api/nodes", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListNodes))
+	mux.Handle("POST /api/nodes", a.require(RoleOperator, RoleAdmin)(a.handleCreateNode))
+	mux.Handle("PATCH /api/nodes/{id}", a.require(RoleOperator, RoleAdmin)(a.handleToggleNode))
+	mux.Handle("DELETE /api/nodes/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteNode))
 	mux.Handle("GET /api/users", a.require(RoleAdmin)(a.handleListUsers))
 	mux.Handle("POST /api/users", a.require(RoleAdmin)(a.handleCreateUser))
 	mux.Handle("PATCH /api/users/{id}", a.require(RoleAdmin)(a.handleUpdateUser))
 	mux.Handle("DELETE /api/users/{id}", a.require(RoleAdmin)(a.handleDeleteUser))
 	mux.Handle("POST /api/users/{id}/password", a.require(RoleAdmin)(a.handleResetPassword))
+	mux.Handle("POST /api/users/{id}/totp", a.require(RoleAdmin)(a.handleEnrollTOTP))
+	mux.Handle("DELETE /api/users/{id}/totp", a.require(RoleAdmin)(a.handleDisableTOTP))
 
 	mux.Handle("/", http.FileServer(http.FS(webFiles())))
 	return mux

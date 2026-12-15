@@ -1,0 +1,20 @@
+services:
+  devdns:
+    build: .
+    image: devdns:latest
+    ports:
+      - "8080:8080"
+      - "853:853/tcp"
+      - "853:853/udp"
+    volumes:
+      - devdns-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  devdns-data:
