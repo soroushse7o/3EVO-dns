@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -467,6 +468,7 @@ func (a *API) handleV2Summary(w http.ResponseWriter, r *http.Request, _ User) {
 		"devices":     len(devices),
 		"rules":       len(rules),
 		"groups":      len(groups),
+		"agents":      len(a.store.AgentsView()),
 		"users":       len(users),
 		"queries":     queries,
 		"blocked":     blocked,
@@ -1299,6 +1301,28 @@ func (a *API) handleDisableTOTP(w http.ResponseWriter, r *http.Request, u User) 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (a *API) handleAcmeRenew(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	acmeMu.RLock()
+	cm := acmeConfig
+	domains := append([]string(nil), acmeDomains...)
+	acmeMu.RUnlock()
+	if cm == nil || len(domains) == 0 {
+		writeErr(w, http.StatusServiceUnavailable, "ACME is not configured")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	if err := cm.ManageSync(ctx, domains); err != nil {
+		writeErr(w, http.StatusBadGateway, "ACME renewal failed: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "domains": domains})
+}
+
 func (a *API) handleLogs(w http.ResponseWriter, r *http.Request, _ User) {
 	limit := 200
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -1465,8 +1489,11 @@ func (a *API) routes() http.Handler {
 	mux.Handle("DELETE /api/agents/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteAgent))
 	mux.Handle("POST /api/agents/{id}/certificate", a.require(RoleAdmin)(a.handleIssueAgentCertificate))
 	mux.Handle("GET /api/v2/agents", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListAgents))
+	mux.Handle("GET /api/v2/settings", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetSettings))
+	mux.Handle("GET /api/v2/logs", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleLogs))
 	mux.Handle("GET /api/v2/version", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleVersion))
 
+	mux.Handle("POST /api/acme/renew", a.require(RoleAdmin)(a.handleAcmeRenew))
 	mux.Handle("GET /api/settings", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetSettings))
 	mux.Handle("PATCH /api/settings", a.require(RoleOperator, RoleAdmin)(a.handleUpdateSettings))
 	mux.Handle("GET /api/users", a.require(RoleAdmin)(a.handleListUsers))

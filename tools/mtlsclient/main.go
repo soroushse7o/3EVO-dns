@@ -51,7 +51,7 @@ func main() {
 	if !ok {
 		panic(fmt.Sprintf("unknown qtype %s", *qtype))
 	}
-	msg.SetQuestion(*name, qid)
+	msg.SetQuestion(dns.Fqdn(*name), qid)
 	msg.RecursionDesired = true
 
 	if *proto == "dot" {

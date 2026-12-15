@@ -79,6 +79,12 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 - **Data model.** `Data.Version` is now 6 and `Groups` is persisted; old data loads with an empty group list. Groups are additive and do not change existing rules.
 - **Catalog.** `data/catalog/README.md` defines the catalog format/requirements. The 171+ Swiss list is not fabricated here: it must be supplied with source, version, and license; the format is ready to ingest.
 
+### v1.5.1: API v2 settings/logs, ACME renew control, tool fix
+
+- `/api/v2/settings` and `/api/v2/logs` are explicit v2 aliases; `/api/v2/summary` now includes agent count. v1 routes remain.
+- `POST /api/acme/renew` (admin) calls certmagic `ManageSync` for the configured domains. It is a maintenance/renewal trigger, not a forced immediate re-issue; certmagic still applies its renewal window. The TLS config uses certmagic's cache/GetCertificate path, so renewed material is served without a process restart in the normal certmagic flow.
+- Fixed `tools/mtlsclient` to FQDN-normalize query names (DoT/DoQ panicked on bare names).
+
 ### v1.5: exit agents, mTLS control, failover, L4 on agent, update/rollback
 
 - **Agent control plane.** `ExitAgent` records a name/exit and the SPKI hash of its client certificate. `POST /api/agents` creates an agent; `POST /api/agents/{id}/certificate` returns a one-time cert/key from the local CA. The panel listens on `-exit-agent-listen` (default `127.0.0.1:9090`) with TLS client-certificate verification; `/api/agent/config` and `/api/agent/heartbeat` require that cert. The agent process (`-exit-agent-panel`, `-exit-agent-cert`, `-exit-agent-key`, `-exit-agent-proxy-listen`, `-exit-agent-dest-port`) fetches rules/groups, runs SNI passthrough and L4 TCP/UDP, and heartbeats every 15s.

@@ -7,10 +7,17 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/caddyserver/certmagic"
 	"github.com/libdns/cloudflare"
+)
+
+var (
+	acmeMu      sync.RWMutex
+	acmeConfig  *certmagic.Config
+	acmeDomains []string
 )
 
 // startACME obtains/renews a certificate for domain. When cloudflareToken is
@@ -55,6 +62,10 @@ func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, han
 		},
 	})
 	cm := certmagic.New(cache, *cfg)
+	acmeMu.Lock()
+	acmeConfig = cm
+	acmeDomains = append([]string(nil), domains...)
+	acmeMu.Unlock()
 
 	go func() {
 		if err := cm.ManageSync(context.Background(), domains); err != nil {

@@ -351,6 +351,20 @@ paths:
       responses:
         '204':
           description: Deleted
+  /api/acme/renew:
+    post:
+      tags: [system]
+      summary: Trigger certmagic maintenance/renewal for configured ACME domains
+      security: [{adminCookie: []}]
+      responses:
+        '200':
+          description: Renewed/maintained
+          content:
+            application/json:
+              schema:
+                type: object
+        '502':
+          description: ACME renewal failed
   /api/settings:
     get:
       tags: [settings]
