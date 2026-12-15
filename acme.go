@@ -18,7 +18,10 @@ func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, han
 	if domain == "" {
 		return nil, nil
 	}
-	cache := certmagic.NewCache(certmagic.CacheOptions{})
+	cfg := &certmagic.Config{
+		Storage:      &certmagic.FileStorage{Path: filepath.Join(caDir, "acme")},
+		IssuerPolicy: certmagic.UseFirstIssuer,
+	}
 	acmeIssuer := certmagic.ACMEIssuer{
 		Email:                   email,
 		Agreed:                  true,
@@ -34,11 +37,15 @@ func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, han
 	} else {
 		acmeIssuer.DNS01Solver = nil
 	}
-	issuer := certmagic.NewACMEIssuer(nil, acmeIssuer)
-	cm := certmagic.New(cache, certmagic.Config{
-		Issuers: []certmagic.Issuer{issuer},
-		Storage: &certmagic.FileStorage{Path: filepath.Join(caDir, "acme")},
+	issuer := certmagic.NewACMEIssuer(cfg, acmeIssuer)
+	cfg.Issuers = []certmagic.Issuer{issuer}
+	cache := certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(cert certmagic.Certificate) (*certmagic.Config, error) {
+			c := *cfg
+			return &c, nil
+		},
 	})
+	cm := certmagic.New(cache, *cfg)
 
 	go func() {
 		if err := cm.ManageSync(context.Background(), []string{domain}); err != nil {
