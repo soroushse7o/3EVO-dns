@@ -35,6 +35,8 @@ func main() {
 	doqListen := flag.String("doq-listen", "", "optional DoQ (DNS over QUIC) UDP listen address, e.g. :853")
 	exitListen := flag.String("exit-listen", "", "optional SNI exit proxy TCP listen address, e.g. :8443")
 	exitDestPort := flag.Int("exit-dest-port", 443, "destination port used by the SNI exit proxy")
+	plainDNSListen := flag.String("plain-dns-listen", "", "optional plain DNS UDP/TCP listen address for routers/consoles (e.g. :53)")
+	plainAllowCIDRs := flag.String("plain-allow-cidrs", defaultPlainAllowCIDRs, "comma-separated CIDRs allowed to use plain DNS")
 	caDir := flag.String("ca-dir", "", "directory for the device certificate CA (default: <data-dir>/ca)")
 	tlsName := flag.String("tls-name", "", "extra DNS name for the generated local DoT/DoQ server certificate")
 	ldapURL := flag.String("ldap-url", "", "optional LDAP/LDAPS URL, e.g. ldaps://ldap.example.com:636")
@@ -119,6 +121,19 @@ func main() {
 		go func() {
 			if err := runExit(*exitListen, *exitDestPort, store); err != nil {
 				log.Printf("SNI exit proxy stopped: %v", err)
+			}
+		}()
+	}
+	l4Relay = NewL4Relay(store)
+	l4Relay.Reconcile()
+	if *plainDNSListen != "" {
+		allow, err := parsePlainAllowCIDRs(*plainAllowCIDRs)
+		if err != nil {
+			log.Fatalf("plain DNS allow CIDRs: %v", err)
+		}
+		go func() {
+			if err := runPlainDNS(doh, *plainDNSListen, allow); err != nil {
+				log.Printf("plain DNS listener stopped: %v", err)
 			}
 		}()
 	}

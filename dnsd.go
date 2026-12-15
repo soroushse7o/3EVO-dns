@@ -126,7 +126,7 @@ func (s *DohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := s.answer(&msg, device)
+	resp := s.answerWithRemote(&msg, device, hostFromRemote(r.RemoteAddr))
 	w.Header().Set("Content-Type", "application/dns-message")
 	w.WriteHeader(http.StatusOK)
 	buf, err := resp.Pack()
@@ -138,6 +138,10 @@ func (s *DohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *DohServer) answer(msg *dns.Msg, device Device) *dns.Msg {
+	return s.answerWithRemote(msg, device, "")
+}
+
+func (s *DohServer) answerWithRemote(msg *dns.Msg, device Device, remoteIP string) *dns.Msg {
 	if len(msg.Question) != 1 {
 		resp := new(dns.Msg)
 		resp.SetRcode(msg, dns.RcodeFormatError)
@@ -156,6 +160,14 @@ func (s *DohServer) answer(msg *dns.Msg, device Device) *dns.Msg {
 	} else if action == "exit" {
 		if resp, upstream, err = s.resolveExit(msg, ruleID); err != nil {
 			log.Printf("exit node failed (%s): %v; returning SERVFAIL", ruleID, err)
+			resp = new(dns.Msg)
+			resp.SetRcode(msg, dns.RcodeServerFailure)
+			resp.RecursionAvailable = true
+			action = "error"
+		}
+	} else if action == "l4" {
+		if resp, upstream, err = s.resolveExit(msg, ruleID); err != nil {
+			log.Printf("l4 exit failed (%s): %v; returning SERVFAIL", ruleID, err)
 			resp = new(dns.Msg)
 			resp.SetRcode(msg, dns.RcodeServerFailure)
 			resp.RecursionAvailable = true
@@ -187,6 +199,14 @@ func (s *DohServer) answer(msg *dns.Msg, device Device) *dns.Msg {
 		log.Printf("persist query log: %v", err)
 	}
 	return resp
+}
+
+func hostFromRemote(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
 }
 
 func blockedResponse(req *dns.Msg) *dns.Msg {

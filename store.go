@@ -50,17 +50,20 @@ type Device struct {
 }
 
 type Rule struct {
-	ID         string `json:"id"`
-	Scope      string `json:"scope"` // global | device
-	DeviceID   string `json:"device_id,omitempty"`
-	Action     string `json:"action"` // allow | block | proxy | exit
-	Pattern    string `json:"pattern"`
-	NodeID     string `json:"node_id,omitempty"`
-	ExitNodeID string `json:"exit_node_id,omitempty"`
-	Enabled    bool   `json:"enabled"`
-	Priority   int    `json:"priority"`
-	Created    string `json:"created"`
-	Note       string `json:"note,omitempty"`
+	ID            string `json:"id"`
+	Scope         string `json:"scope"` // global | device
+	DeviceID      string `json:"device_id,omitempty"`
+	Action        string `json:"action"` // allow | block | proxy | exit | l4
+	Pattern       string `json:"pattern"`
+	NodeID        string `json:"node_id,omitempty"`
+	ExitNodeID    string `json:"exit_node_id,omitempty"`
+	L4Protocol    string `json:"l4_protocol,omitempty"`    // tcp | udp
+	L4Destination string `json:"l4_destination,omitempty"` // host:port
+	L4Port        int    `json:"l4_port,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	Priority      int    `json:"priority"`
+	Created       string `json:"created"`
+	Note          string `json:"note,omitempty"`
 }
 
 type Node struct {
@@ -116,6 +119,7 @@ type Data struct {
 	Rules           []Rule         `json:"rules"`
 	Nodes           []Node         `json:"nodes,omitempty"`
 	Exits           []ExitNode     `json:"exits,omitempty"`
+	DefaultAction   string         `json:"default_action,omitempty"`
 	MFA             map[string]MFA `json:"mfa,omitempty"`
 	Logs            []LogEntry     `json:"logs"`
 	LegacyBlocklist []BlockEntry   `json:"blocklist,omitempty"`
@@ -128,11 +132,11 @@ type Store struct {
 }
 
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, data: Data{Version: 4}}
+	s := &Store{path: path, data: Data{Version: 5, DefaultAction: "allow"}}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		if len(bytes.TrimSpace(b)) == 0 {
-			s.data = Data{Version: 4}
+			s.data = Data{Version: 5, DefaultAction: "allow"}
 		} else if err := json.Unmarshal(b, &s.data); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
@@ -154,6 +158,9 @@ func OpenStore(path string) (*Store, error) {
 	if s.data.Exits == nil {
 		s.data.Exits = []ExitNode{}
 	}
+	if s.data.DefaultAction != "allow" && s.data.DefaultAction != "block" {
+		s.data.DefaultAction = "allow"
+	}
 	if s.data.MFA == nil {
 		s.data.MFA = map[string]MFA{}
 	}
@@ -174,7 +181,7 @@ func OpenStore(path string) (*Store, error) {
 		}
 		s.data.LegacyBlocklist = nil
 	}
-	s.data.Version = 4
+	s.data.Version = 5
 	return s, nil
 }
 
@@ -756,9 +763,21 @@ func (s *Store) AddRuleFull(scope, deviceID, action, pattern, nodeID, note strin
 // AddRuleFullEx adds a rule. exitNodeID is required for action=exit and must
 // be empty for other actions; nodeID is required for action=proxy.
 func (s *Store) AddRuleFullEx(scope, deviceID, action, pattern, nodeID, exitNodeID, note string, priority int) (Rule, error) {
+	return s.addRule(scope, deviceID, action, pattern, nodeID, exitNodeID, note, priority, "", "", 0)
+}
+
+// AddL4Rule adds a TCP/UDP relay rule. The DNS answer is the exit IP; clients
+// must use the rule's L4Port on that exit. One rule = one exit port/destination.
+func (s *Store) AddL4Rule(scope, deviceID, pattern, exitNodeID, l4Protocol, l4Destination string, l4Port, priority int) (Rule, error) {
+	return s.addRule(scope, deviceID, "l4", pattern, "", exitNodeID, "", priority, l4Protocol, l4Destination, l4Port)
+}
+
+func (s *Store) addRule(scope, deviceID, action, pattern, nodeID, exitNodeID, note string, priority int, l4Protocol, l4Destination string, l4Port int) (Rule, error) {
 	scope = strings.ToLower(strings.TrimSpace(scope))
 	action = strings.ToLower(strings.TrimSpace(action))
 	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	l4Protocol = strings.ToLower(strings.TrimSpace(l4Protocol))
+	l4Destination = strings.TrimSpace(l4Destination)
 	if scope != "global" && scope != "device" {
 		return Rule{}, fmt.Errorf("scope must be global or device")
 	}
@@ -768,8 +787,8 @@ func (s *Store) AddRuleFullEx(scope, deviceID, action, pattern, nodeID, exitNode
 	if scope == "global" {
 		deviceID = ""
 	}
-	if action != "allow" && action != "block" && action != "proxy" && action != "exit" {
-		return Rule{}, fmt.Errorf("action must be allow, block, proxy or exit")
+	if action != "allow" && action != "block" && action != "proxy" && action != "exit" && action != "l4" {
+		return Rule{}, fmt.Errorf("action must be allow, block, proxy, exit or l4")
 	}
 	if action == "proxy" && nodeID == "" {
 		return Rule{}, fmt.Errorf("node_id is required for proxy rules")
@@ -777,15 +796,32 @@ func (s *Store) AddRuleFullEx(scope, deviceID, action, pattern, nodeID, exitNode
 	if action == "exit" && exitNodeID == "" {
 		return Rule{}, fmt.Errorf("exit_node_id is required for exit rules")
 	}
+	if action == "l4" && exitNodeID == "" {
+		return Rule{}, fmt.Errorf("exit_node_id is required for l4 rules")
+	}
 	if action != "proxy" && nodeID != "" {
 		return Rule{}, fmt.Errorf("node_id is only allowed for proxy rules")
 	}
-	if action != "exit" && exitNodeID != "" {
-		return Rule{}, fmt.Errorf("exit_node_id is only allowed for exit rules")
+	if action != "exit" && action != "l4" && exitNodeID != "" {
+		return Rule{}, fmt.Errorf("exit_node_id is only allowed for exit/l4 rules")
 	}
-	if action == "exit" {
+	if action != "l4" && (l4Protocol != "" || l4Destination != "" || l4Port != 0) {
+		return Rule{}, fmt.Errorf("l4 fields are only allowed for l4 rules")
+	}
+	if action == "exit" || action == "l4" {
 		if _, ok := s.ExitByID(exitNodeID); !ok {
 			return Rule{}, fmt.Errorf("exit node not found")
+		}
+	}
+	if action == "l4" {
+		if l4Protocol != "tcp" && l4Protocol != "udp" {
+			return Rule{}, fmt.Errorf("l4_protocol must be tcp or udp")
+		}
+		if _, _, err := net.SplitHostPort(l4Destination); err != nil {
+			return Rule{}, fmt.Errorf("l4_destination must be host:port")
+		}
+		if l4Port < 1 || l4Port > 65535 {
+			return Rule{}, fmt.Errorf("l4_port must be 1-65535")
 		}
 	}
 	if pattern == "" {
@@ -806,25 +842,28 @@ func (s *Store) AddRuleFullEx(scope, deviceID, action, pattern, nodeID, exitNode
 		return Rule{}, fmt.Errorf("priority must be 0-1000")
 	}
 	r := Rule{
-		ID:         randomID(16),
-		Scope:      scope,
-		DeviceID:   deviceID,
-		Action:     action,
-		Pattern:    pattern,
-		NodeID:     nodeID,
-		ExitNodeID: exitNodeID,
-		Enabled:    true,
-		Priority:   priority,
-		Created:    time.Now().UTC().Format(time.RFC3339),
-		Note:       note,
+		ID:            randomID(16),
+		Scope:         scope,
+		DeviceID:      deviceID,
+		Action:        action,
+		Pattern:       pattern,
+		NodeID:        nodeID,
+		ExitNodeID:    exitNodeID,
+		L4Protocol:    l4Protocol,
+		L4Destination: l4Destination,
+		L4Port:        l4Port,
+		Enabled:       true,
+		Priority:      priority,
+		Created:       time.Now().UTC().Format(time.RFC3339),
+		Note:          note,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if action == "exit" && !s.exitEnabledLocked(exitNodeID) {
+	if (action == "exit" || action == "l4") && !s.exitEnabledLocked(exitNodeID) {
 		return Rule{}, fmt.Errorf("exit node is disabled")
 	}
 	for _, x := range s.data.Rules {
-		if x.Scope == r.Scope && x.DeviceID == r.DeviceID && x.Action == r.Action && x.Pattern == r.Pattern && x.NodeID == r.NodeID && x.ExitNodeID == r.ExitNodeID {
+		if x.Scope == r.Scope && x.DeviceID == r.DeviceID && x.Action == r.Action && x.Pattern == r.Pattern && x.NodeID == r.NodeID && x.ExitNodeID == r.ExitNodeID && x.L4Protocol == r.L4Protocol && x.L4Destination == r.L4Destination && x.L4Port == r.L4Port {
 			return Rule{}, fmt.Errorf("duplicate rule")
 		}
 	}
@@ -849,6 +888,18 @@ func (s *Store) RulesView() []Rule {
 	defer s.mu.RUnlock()
 	out := make([]Rule, len(s.data.Rules))
 	copy(out, s.data.Rules)
+	return out
+}
+
+func (s *Store) L4RulesView() []Rule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Rule, 0)
+	for _, r := range s.data.Rules {
+		if r.Action == "l4" {
+			out = append(out, r)
+		}
+	}
 	return out
 }
 
@@ -957,6 +1008,26 @@ func (s *Store) DeleteNode(id string) error {
 		return fmt.Errorf("node not found")
 	}
 	s.data.Nodes = append(s.data.Nodes[:idx], s.data.Nodes[idx+1:]...)
+	return s.lockedSave()
+}
+
+func (s *Store) GetDefaultAction() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.data.DefaultAction == "block" {
+		return "block"
+	}
+	return "allow"
+}
+
+func (s *Store) SetDefaultAction(action string) error {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action != "allow" && action != "block" {
+		return fmt.Errorf("default action must be allow or block")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.DefaultAction = action
 	return s.lockedSave()
 }
 
@@ -1099,7 +1170,7 @@ func ruleTier(r Rule, deviceID string) int {
 		return 2
 	}
 	if r.Scope == "global" {
-		if r.Action == "allow" || r.Action == "proxy" || r.Action == "exit" {
+		if r.Action == "allow" || r.Action == "proxy" || r.Action == "exit" || r.Action == "l4" {
 			return 3
 		}
 		return 4
@@ -1108,7 +1179,7 @@ func ruleTier(r Rule, deviceID string) int {
 }
 
 func ruleRank(r Rule) int {
-	if r.Action == "proxy" || r.Action == "exit" {
+	if r.Action == "proxy" || r.Action == "exit" || r.Action == "l4" {
 		return 0
 	}
 	return 1
@@ -1140,6 +1211,9 @@ func (s *Store) Evaluate(domain, deviceID string) (string, string, string) {
 		if r, ok := best[tier]; ok {
 			return r.Action, r.ID, r.Pattern
 		}
+	}
+	if s.data.DefaultAction == "block" {
+		return "block", "default", ""
 	}
 	return "allow", "default", ""
 }

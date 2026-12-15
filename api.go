@@ -185,20 +185,23 @@ type deviceView struct {
 }
 
 type ruleView struct {
-	ID           string `json:"id"`
-	Scope        string `json:"scope"`
-	DeviceID     string `json:"device_id,omitempty"`
-	DeviceName   string `json:"device_name,omitempty"`
-	Action       string `json:"action"`
-	Pattern      string `json:"pattern"`
-	NodeID       string `json:"node_id,omitempty"`
-	NodeName     string `json:"node_name,omitempty"`
-	ExitNodeID   string `json:"exit_node_id,omitempty"`
-	ExitNodeName string `json:"exit_node_name,omitempty"`
-	Enabled      bool   `json:"enabled"`
-	Priority     int    `json:"priority"`
-	Created      string `json:"created"`
-	Note         string `json:"note,omitempty"`
+	ID            string `json:"id"`
+	Scope         string `json:"scope"`
+	DeviceID      string `json:"device_id,omitempty"`
+	DeviceName    string `json:"device_name,omitempty"`
+	Action        string `json:"action"`
+	Pattern       string `json:"pattern"`
+	NodeID        string `json:"node_id,omitempty"`
+	NodeName      string `json:"node_name,omitempty"`
+	ExitNodeID    string `json:"exit_node_id,omitempty"`
+	ExitNodeName  string `json:"exit_node_name,omitempty"`
+	L4Protocol    string `json:"l4_protocol,omitempty"`
+	L4Destination string `json:"l4_destination,omitempty"`
+	L4Port        int    `json:"l4_port,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	Priority      int    `json:"priority"`
+	Created       string `json:"created"`
+	Note          string `json:"note,omitempty"`
 }
 
 type userView struct {
@@ -229,6 +232,7 @@ func (a *API) ruleView(r Rule, devices []Device) ruleView {
 		ID: r.ID, Scope: r.Scope, DeviceID: r.DeviceID, Action: r.Action,
 		Pattern: r.Pattern, Enabled: r.Enabled, Priority: r.Priority,
 		Created: r.Created, Note: r.Note, NodeID: r.NodeID, ExitNodeID: r.ExitNodeID,
+		L4Protocol: r.L4Protocol, L4Destination: r.L4Destination, L4Port: r.L4Port,
 	}
 	if r.Scope == "device" {
 		for _, d := range devices {
@@ -573,14 +577,17 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 		return
 	}
 	var in struct {
-		Scope      string `json:"scope"`
-		DeviceID   string `json:"device_id"`
-		Action     string `json:"action"`
-		Pattern    string `json:"pattern"`
-		NodeID     string `json:"node_id"`
-		ExitNodeID string `json:"exit_node_id"`
-		Note       string `json:"note"`
-		Priority   int    `json:"priority"`
+		Scope         string `json:"scope"`
+		DeviceID      string `json:"device_id"`
+		Action        string `json:"action"`
+		Pattern       string `json:"pattern"`
+		NodeID        string `json:"node_id"`
+		ExitNodeID    string `json:"exit_node_id"`
+		L4Protocol    string `json:"l4_protocol"`
+		L4Destination string `json:"l4_destination"`
+		L4Port        int    `json:"l4_port"`
+		Note          string `json:"note"`
+		Priority      int    `json:"priority"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -605,9 +612,9 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 		writeErr(w, http.StatusBadRequest, "node_id is only allowed for proxy rules")
 		return
 	}
-	if in.Action == "exit" {
+	if in.Action == "exit" || in.Action == "l4" {
 		if in.ExitNodeID == "" {
-			writeErr(w, http.StatusBadRequest, "exit_node_id is required for exit rules")
+			writeErr(w, http.StatusBadRequest, "exit_node_id is required for exit/l4 rules")
 			return
 		}
 		if _, ok := a.store.ExitByID(in.ExitNodeID); !ok {
@@ -615,14 +622,51 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 			return
 		}
 	} else if in.ExitNodeID != "" {
-		writeErr(w, http.StatusBadRequest, "exit_node_id is only allowed for exit rules")
+		writeErr(w, http.StatusBadRequest, "exit_node_id is only allowed for exit/l4 rules")
 		return
 	}
-	rule, err := a.store.AddRuleFullEx(in.Scope, in.DeviceID, in.Action, in.Pattern, in.NodeID, in.ExitNodeID, in.Note, in.Priority)
+	if in.Action == "exit" && (in.L4Protocol != "" || in.L4Destination != "" || in.L4Port != 0) {
+		writeErr(w, http.StatusBadRequest, "l4 fields are only allowed for l4 rules")
+		return
+	}
+	if in.Action != "exit" && in.Action != "l4" && (in.L4Protocol != "" || in.L4Destination != "" || in.L4Port != 0) {
+		writeErr(w, http.StatusBadRequest, "l4 fields are only allowed for l4 rules")
+		return
+	}
+	if in.Action == "l4" {
+		if in.ExitNodeID == "" {
+			writeErr(w, http.StatusBadRequest, "exit_node_id is required for l4 rules")
+			return
+		}
+		if _, ok := a.store.ExitByID(in.ExitNodeID); !ok {
+			writeErr(w, http.StatusBadRequest, "exit node not found")
+			return
+		}
+		if in.L4Protocol != "tcp" && in.L4Protocol != "udp" {
+			writeErr(w, http.StatusBadRequest, "l4_protocol must be tcp or udp")
+			return
+		}
+		if _, _, err := net.SplitHostPort(in.L4Destination); err != nil {
+			writeErr(w, http.StatusBadRequest, "l4_destination must be host:port")
+			return
+		}
+		if in.L4Port < 1 || in.L4Port > 65535 {
+			writeErr(w, http.StatusBadRequest, "l4_port must be 1-65535")
+			return
+		}
+	}
+	var rule Rule
+	var err error
+	if in.Action == "l4" {
+		rule, err = a.store.AddL4Rule(in.Scope, in.DeviceID, in.Pattern, in.ExitNodeID, in.L4Protocol, in.L4Destination, in.L4Port, in.Priority)
+	} else {
+		rule, err = a.store.AddRuleFullEx(in.Scope, in.DeviceID, in.Action, in.Pattern, in.NodeID, in.ExitNodeID, in.Note, in.Priority)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	syncL4()
 	writeJSON(w, http.StatusOK, a.ruleView(rule, a.store.DevicesView()))
 }
 
@@ -643,6 +687,7 @@ func (a *API) handleToggleRule(w http.ResponseWriter, r *http.Request, u User) {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
+	syncL4()
 	writeJSON(w, http.StatusOK, a.ruleView(rule, a.store.DevicesView()))
 }
 
@@ -655,6 +700,7 @@ func (a *API) handleDeleteRule(w http.ResponseWriter, r *http.Request, u User) {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
+	syncL4()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -709,6 +755,33 @@ func (a *API) exitView(n ExitNode) exitNodeView {
 		}
 	}
 	return v
+}
+
+type settingsView struct {
+	DefaultAction string `json:"default_action"`
+}
+
+func (a *API) handleGetSettings(w http.ResponseWriter, r *http.Request, _ User) {
+	writeJSON(w, http.StatusOK, settingsView{DefaultAction: a.store.GetDefaultAction()})
+}
+
+func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in struct {
+		DefaultAction string `json:"default_action"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := a.store.SetDefaultAction(in.DefaultAction); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, settingsView{DefaultAction: a.store.GetDefaultAction()})
 }
 
 func (a *API) handleListExits(w http.ResponseWriter, r *http.Request, _ User) {
@@ -1035,6 +1108,8 @@ func (a *API) routes() http.Handler {
 	mux.Handle("POST /api/exits", a.require(RoleOperator, RoleAdmin)(a.handleCreateExit))
 	mux.Handle("PATCH /api/exits/{id}", a.require(RoleOperator, RoleAdmin)(a.handleToggleExit))
 	mux.Handle("DELETE /api/exits/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteExit))
+	mux.Handle("GET /api/settings", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetSettings))
+	mux.Handle("PATCH /api/settings", a.require(RoleOperator, RoleAdmin)(a.handleUpdateSettings))
 	mux.Handle("GET /api/users", a.require(RoleAdmin)(a.handleListUsers))
 	mux.Handle("POST /api/users", a.require(RoleAdmin)(a.handleCreateUser))
 	mux.Handle("PATCH /api/users/{id}", a.require(RoleAdmin)(a.handleUpdateUser))

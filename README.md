@@ -1,8 +1,10 @@
 # device-dns
 
-A self-hosted personal DNS control plane with **per-device identity**, roles, rules, and query activity. It exposes a DNS-over-HTTPS (DoH) endpoint and an optional local DNS agent, so a device keeps working after its IP changes. The default policy is **allow**: with no rule, everything resolves. This is intended for personal/self-hosted use, not as a multi-tenant SaaS.
+**English** | [فارسی](README.fa.md)
 
-> **Bilingual README:** English below, Persian at the bottom. English is the canonical technical text; the Persian section is a complete practical translation.
+A self-hosted personal DNS control plane with **per-device identity**, roles, rules, and query activity. It exposes a DNS-over-HTTPS (DoH) endpoint and an optional local DNS agent, so a device keeps working after its IP changes. The default policy is configurable and defaults to **allow**; **block / whitelist-only** mode is available in the panel and via `PATCH /api/settings`. With allow, no rule resolves everything. This is intended for personal/self-hosted use, not as a multi-tenant SaaS.
+
+> **English is the canonical README.** The Persian translation is a separate file: [README.fa.md](README.fa.md).
 
 ## What this solves
 
@@ -28,9 +30,9 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
   - `admin`: users, passwords, devices, rules, logs, summary.
   - `operator`: devices, rules, logs; **not** user management.
   - `viewer`: read-only.
-- Rules: global or per-device, `allow`/`block`, pattern, priority, enabled state, note.
+- Rules: global or per-device, `allow`/`block`/`proxy`/`exit`/`l4`, pattern, priority, enabled state, note, and L4 protocol/destination/port for `l4`.
 - Precedence: **device block > device allow/proxy > global allow/proxy > global block > default allow**. Lower `priority` wins; if priority ties, proxy beats allow at the same tier, then creation order is the tiebreaker.
-- Default is allow. There is no whitelist-only/default-block mode in this release.
+- Default policy: **allow** by default, or **block** (whitelist-only) selected in the panel or via `PATCH /api/settings`. With block, only explicit allow/proxy/exit/l4 rules resolve; unmatched queries return NXDOMAIN. The setting is persistent in `data.json` and can be changed without restarting.
 - Query logs: last 1000 entries with timestamp, device, domain, qtype, action, upstream, and the rule/pattern that produced the decision (`default` if none). Filters by device/action. Device query/blocked counters and last-seen are stored.
 - Atomic JSON persistence (`data.json`): temp file + rename with file/directory fsync; password/token hashes are stored. An empty `data.json` is treated as a new empty store.
 - Login throttling per IP and per username (in-memory, 10 failures / 10 minutes), and revocation of all sessions for a user after a password reset.
@@ -55,8 +57,17 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 - **Exit nodes.** An exit is a separate IP/port where clients are expected to connect (normally 443). DNS rules with `action: exit` and `exit_node_id` return that address for A/AAAA queries instead of an upstream address. This is SmartDNS: the client gets the exit IP, and the exit carries traffic to the original destination.
 - **Exit proxy.** The same binary can run an SNI exit proxy with `-exit-listen :8443` (or `:443` on a dedicated exit host) and `-exit-dest-port 443`. It reads the TLS ClientHello, checks that an enabled exit rule matches the SNI, then relays the original TLS bytes to `sni:443` without terminating TLS or reading the HTTP request.
 - **Exit API.** `GET/POST /api/exits`, `PATCH /api/exits/{id}` for enable/disable, and `DELETE /api/exits/{id}` (rejected while an exit rule references it). Rule creation accepts `exit_node_id`; the panel shows exit rules in the rule list.
-- **Scope of this MVP.** Exit rules are TLS/HTTPS-only (SNI on 443 by default). They do not yet implement UDP/L4 gaming relay, per-port TCP routing, or HTTP port 80. A separate exit node in a reachable country is still required for actual bypass; DNS and exit on the same host does not change the route.
+- **L4 rules.** `action: l4` with `l4_protocol`, `l4_destination`, and `l4_port` returns the exit IP and relays TCP/UDP on that exit port. The panel exposes L4 fields; the API accepts them on `POST /api/rules`.
+- **Plain DNS.** Optional `-plain-dns-listen` with source-IP allowlisting for routers/consoles that cannot use DoH/DoT/mTLS; same policy engine and default action.
+- **Scope.** Exit `action: exit` is TLS/HTTPS SNI passthrough. `action: l4` adds TCP/UDP relay on a per-rule exit port. A separate exit node in a reachable country is still required for actual bypass; DNS and exit on the same host does not change the route.
 - **Data migration.** `Exits` is additive; existing `data.json` loads with exits initialized empty. Existing rules keep working.
+
+### v1.3: default policy, L4 TCP/UDP relay, plain DNS for routers/consoles
+
+- **Default policy / whitelist-only.** `Data.DefaultAction` is persisted (`allow` or `block`; default `allow`). `PATCH /api/settings` with `{"default_action":"block"}` makes unmatched queries return NXDOMAIN; explicit `allow`, `proxy`, `exit`, and `l4` rules still work. The panel has a **Default policy** card. This is available immediately and is useful for testing strict filtering/allowlists.
+- **L4 TCP/UDP relay.** An L4 rule has `l4_protocol` (`tcp`/`udp`), `l4_destination` (`host:port`), and `l4_port` (the port clients use on the exit). DNS returns the exit IP; the client must use `exitIP:l4_port`. The exit process listens on that port and relays TCP or UDP to the destination. One rule owns one protocol/port; do not share a port between L4 rules. UDP keeps a per-client flow mapping and replies to the original client. The L4 relay is started in-process and reconciled when rules are created/enabled/deleted via the API.
+- **Plain DNS for routers/consoles.** `-plain-dns-listen :53` (or another address) starts an unauthenticated UDP/TCP DNS listener with the same rules/default policy. It is source-IP restricted; `-plain-allow-cidrs` defaults to loopback/private ranges. Routers/consoles usually cannot use DoH/DoT/mTLS or a device token, so plain DNS is the practical path for them. Use it only on a trusted LAN/VPN, or explicitly allow the client CIDRs. Logs use a synthetic `plain <ip>` device; per-device rules are not applicable to plain clients.
+- **Migration.** `DefaultAction`, L4 fields, and exits are additive. Existing `data.json` loads with `allow` and empty exits; old rules keep working. The installer accepts `PLAIN_DNS_LISTEN` and `PLAIN_ALLOW_CIDRS` (and persists `EXIT_LISTEN`/`EXIT_DEST_PORT`).
 
 ## Request flow
 
@@ -231,6 +242,8 @@ The reference unit is `deploy/systemd/devdns.service`; `install.sh` generates an
 -trusted-proxy       comma-separated CIDRs allowed to set X-Forwarded-For (default 127.0.0.0/8,::1/128)
 -exit-listen         optional SNI exit proxy TCP listen address (e.g. :8443); enables the exit listener
 -exit-dest-port      destination port used by the SNI exit proxy (default 443)
+-plain-dns-listen    optional plain DNS UDP/TCP listen address for routers/consoles (e.g. :53)
+-plain-allow-cidrs   comma-separated CIDRs allowed to use plain DNS (default loopback/private)
 ```
 
 Manual example:
@@ -242,7 +255,7 @@ Manual example:
   -admin-password-file /etc/devdns/admin-password
 ```
 
-Use `-cert/-key` for direct HTTPS, or put Caddy/nginx/Cloudflare Tunnel in front. The panel and DoH share the same host/port: `/` is the panel, `/dns-query` is DoH.
+Use `-cert/-key` for direct HTTPS, or put Caddy/nginx/Cloudflare Tunnel in front. For plain DNS on port 53, run as root/CAP_NET_BIND_SERVICE and set `-plain-dns-listen :53`; the installer can persist `PLAIN_DNS_LISTEN` and `PLAIN_ALLOW_CIDRS`. The panel and DoH share the same host/port: `/` is the panel, `/dns-query` is DoH.
 
 If the OS already binds port 53 (systemd-resolved, dnsmasq, etc.), stop/change that service before running the agent on port 53. Many clients only accept port 53 for system DNS; a high-port agent is mainly for testing/special clients.
 
@@ -400,13 +413,13 @@ The panel records a platform for each device and shows the exact server URL, dev
 ### Precedence
 
 ```
-device block > device allow > global allow > global block > default allow
+device block > device allow > global allow > global block > default policy (allow or block)
 ```
 
 - Lower `priority` wins. Ties are broken by creation order (earlier rule wins).
 - A device-level allow can override a global block; a device-level block cannot be overridden by an allow.
 - Disabling a rule removes it from evaluation; deleting a device removes its rules (query logs remain, with the device name/history).
-- No rule = allow. There is no default-block/whitelist-only mode in this release. If you need "allow only these domains," that requires a different default policy mode; ask before assuming it is already there.
+- No rule uses the configured default policy: **allow** or **block**. Choose **block** for whitelist-only behavior; then only explicit `allow`/`proxy`/`exit`/`l4` rules resolve. This is available now and is useful for testing strict filtering.
 
 Examples:
 
@@ -450,7 +463,7 @@ The complete HTTP API is in `docs/openapi.yaml` (OpenAPI 3.1). It is embedded an
 
 - Device credentials: `Authorization: Bearer <token>` or HTTP Basic `deviceID:token` for DoH.
 - Panel session: `devdns_session` cookie after `POST /api/login`; TOTP is sent as `totp` in the login JSON when enabled.
-- Rules: `scope=device` requires `device_id`; `action=proxy` requires `node_id`; other actions must not include `node_id`.
+- Rules: `scope=device` requires `device_id`; `action=proxy` requires `node_id`; `action=exit`/`l4` require `exit_node_id`; `action=l4` also requires `l4_protocol`, `l4_destination`, and `l4_port`. Other actions must not include unrelated node/exit/L4 fields.
 - `POST /api/devices/{id}/certificate` is admin-only and returns the private key once.
 - `GET /api/logs` returns recent decisions; it is not a full packet capture.
 
@@ -460,7 +473,7 @@ If you need ACME inside Docker on ports 80/443, either run the container as root
 
 - Device tokens are bearer secrets. Anyone with a device token can resolve through that device and read its logs (if they also have panel access? No: DoH token alone cannot call the panel API; the panel API requires a user session). Rotate tokens if a device is lost/compromised.
 - The panel API requires a user session; DoH requires a device token. Do not expose the panel without authentication/TLS. The installer defaults to loopback.
-- The default policy is allow. Full access without a blocklist/whitelist is technically fine for personal use, but it does not provide filtering/allowlisting. If the goal is access control, add explicit rules or a future default-block mode.
+- The default policy is configurable (`allow` or `block`). The default is allow; choose block for whitelist-only/strict filtering. Even in allow mode, explicit rules and logs are available; block mode is the correct way to require allowlisting.
 - No DNSSEC, DoT/DoQ upstream, HA, per-device quotas, or a client-specific mobile app in this release. Single-node JSON storage; use it for personal/small deployments.
 - Linux service hardening is provided by the unit, but the server OS/firewall, TLS, and Cloudflare configuration remain your responsibility.
 - This project was built/tested on Windows in the development environment; Linux binaries were cross-built and the installer syntax-checked, but the full Linux runtime/UI with your server and iOS app still needs an end-to-end test on the target machine.
@@ -476,206 +489,6 @@ If you need ACME inside Docker on ports 80/443, either run the container as root
 - **Port 53 in use:** stop/disable the conflicting resolver (systemd-resolved/dnsmasq) or use a different agent setup; do not run two listeners on 53.
 - **TLS errors:** certificate/hostname/SNI, Cloudflare SSL mode, or proxy not forwarding. Test direct origin and public hostname separately.
 - **Sessions/logged out after restart:** sessions are in-memory by design; log in again.
-
-## Persian
-
-این پروژه یک لایه‌ی کنترل DNS شخصی است: هویت دستگاه مستقل از IP، نقش‌ها، قوانین و لاگ فعالیت. یک endpoint DoH روی `/dns-query` و یک agent محلی اختیاری روی پورت ۵۳ دارد. پیش‌فرض **allow** است: بدون قانون، همه‌چیز resolve می‌شود. این پروژه برای استفاده شخصی/self-hosted است، نه SaaS چندمستأجری.
-
-### قابلیت‌ها
-
-- احراز هویت دستگاه با Bearer token یا HTTP Basic (`username = device ID`, `password = token`)؛ هر کوئری با دستگاه ثبت می‌شود.
-- نقش‌ها: `admin` (همه‌چیز)، `operator` (دستگاه/قانون/لاگ، نه مدیریت کاربر)، `viewer` (فقط خواندن).
-- قوانین global/per-device با `allow`/`block`، pattern، priority، enable/disable و note.
-- نصب systemd با unit hardened، داده/رمز ادمین، uninstall/purge، و نصب یک‌خطی از ریلیز (`install-remote.sh`).
-- دستگاه‌ها می‌توانند platform ثبت کنند (`ios`، `android`، `linux`، `windows`، `other`) و پنل راهنمای enrollment مربوط به هر پلتفرم را نشان می‌دهد؛ platform فقط metadata است و تنظیم واقعی کلاینت/اپ/agent با دستگاه است.
-- اولویت: **device block > device allow > global allow > global block > default allow**؛ priority کم‌تر اولویت بیشتر؛ در تساوی زمان ساخت.
-- بدون قانون = allow. حالت whitelist-only/default-block در این نسخه نیست.
-- لاگ آخرین ۱۰۰۰ کوئری با زمان، دستگاه، دامنه، qtype، action، upstream و قانون/پتکرن تصمیم (یا `default`)؛ فیلتر دستگاه/action؛ شمارنده‌های query/blocked و last-seen.
-- ذخیره‌سازی atomic `data.json` (temp+rename) با fsync فایل/پوشه و hash رمز/توکن؛ فایل خالی به‌عنوان store خالی پذیرفته می‌شود.
-- محدودیت ورود بر اساس IP و نام کاربری (۱۰ تلاش ناموفق در ۱۰ دقیقه) و حذف همه‌ی sessionها پس از تغییر رمز.
-- اعتبارسنجی pattern: حذف نقطه‌ی انتهایی، تبدیل IDN به A-label، رد URL/مسیر و glob ناصالح.
-- agent محلی با resolver bootstrap (`-agent-bootstrap`, پیش‌فرض `1.1.1.1:53`) تا حلقه‌ی DNS وقتی سیستم به agent وصل است رخ ندهد، و برش UDP پاسخ بر اساس EDNS/512 بایت.
-- agent محلی UDP/TCP ۵۳ که کوئری را به DoH با token دستگاه می‌فرستد.
-- ابزارهای `dnsq` (DNS ساده) و `dohq` (DoH با Bearer/Basic) برای تست.
-- `/api/health` بدون احراز برای liveness، بدون داده‌ی حساس.
-- سرورهای امنیتی HTTP (CSP، nosniff، deny frame، referrer policy) و `no-store` برای API/DoH.
-
-### ساختار
-
-```
-main.go                فلاغ‌ها/اجرا
-store.go               users/devices/rules/logs/ارزیابی/persist/migration
-dnsd.go                handler DoH، Bearer/Basic، لاگ
-api.go                 REST/session/نقش/validate/health
-agent.go               agent DNS -> DoH
-policy.go              matching قاعده
-web/                   پنل
-install.sh             نصب/حذف systemd
-deploy/systemd/        نمونه‌ی unit
-tools/                 کلاینت‌های تست
-dist/                  باینری‌های آماده
-Makefile/CI            build/test/CI
-```
-
-### نصب روی لینوکس
-
-نیازمند Linux (x86_64/arm64)، sudo/root و systemd. برای ساخت از سورس Go 1.26+ لازم است؛ وگرنه از `dist/` استفاده کنید. `install.sh` با `-f` باینری را انتخاب می‌کند (نه وابسته به execute bit) و با `uname -m` بین amd64/arm64 تفکیک می‌کند؛ اگر زیپ exec را حفظ نکرده باشد با `sudo bash install.sh` اجرا کن.
-
-نصب یک‌خطی از ریلیز (اگر repo/ریلیز public باشد):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soroushse7o/3EVO-dns/main/install-remote.sh | sudo bash
-```
-
-این اسکریپت آخرین ریلیز را برای معمار فعلی دانلود، از زیر می‌کشد و نصب systemd را اجرا می‌کند. برای repo/ریلیز خصوصی، ریلیز را public کن یا با `GITHUB_TOKEN` و دسترسی توکنی نصب کن، یا مسیر clone/دستور زیر را استفاده کن. متغیرهای `GITHUB_REPO`، `GITHUB_VERSION`، `LISTEN` و `UPSTREAM` پشتیبانی می‌شوند.
-
-```bash
-cd device-dns-panel
-sudo ./install.sh
-sudo cat /etc/devdns/admin-password
-```
-
-نصب: باینری در `/usr/local/devdns/devdns`، کاربر `devdns`، داده در `/var/lib/devdns/data.json`، رمز ادمین در `/etc/devdns/admin-password` (root:devdns، 0640)، تنظیمات effective در `/etc/devdns/env` (root:devdns، 0640) تا آپگیت بدون متغیرها مقدارها را از دست ندهد، سرویس `devdns.service`. پیش‌فرض روی `127.0.0.1:8080` می‌آید؛ یعنی مستقیم عمومی نیست. برای دسترسی LAN بدون proxy (توصیه نمی‌شود بدون TLS):
-
-```bash
-sudo LISTEN=0.0.0.0:8080 ./install.sh
-```
-
-اگر داده/ادمین قبلی وجود دارد، فایل رمز اول‌بار اعمال نمی‌شود؛ از پنل > Users > reset password استفاده کنید. پاک‌سازی:
-
-```bash
-sudo ./install.sh --uninstall
-# با حذف داده/تنظیمات:
-sudo ./install.sh --uninstall --purge
-```
-
-دستور دستی/فلاغ‌ها در بخش انگلیسی و در `deploy/systemd/devdns.service` هم هست. بکاپ `data.json` را بگیرید؛ برای بازگردانی سرویس را متوقف، فایل را جایگزین، start کنید. نصب/آپگیت: بکاپ بگیرید، باینری/سرویس را جایگزین/ریستارت کنید، `/api/health` و لاگ را بررسی کنید. اگر دیتا و ادمین فعال دارید، رمز فایل اول‌بار نادیده گرفته می‌شود.
-
-### Cloudflare
-
-#### Tunnel (توصیه‌شده؛ پورت ۸۰۸۰ ورودی باز نمی‌شود)
-
-`cloudflared` خروجی می‌سازد و `dns.example.com` را به `http://127.0.0.1:8080` می‌فرستد. پنل و DoH روی همان دامنه‌ی sub. مسیر CLI: `cloudflared tunnel login`، `cloudflared tunnel create devdns`، `cloudflared tunnel route dns devdns dns.example.com`؛ یا از داشبورد Zero Trust > Networks > Tunnels public hostname بسازید. Ingress:
-
-```yaml
-ingress:
-  - hostname: dns.example.com
-    service: http://127.0.0.1:8080
-  - service: http_status:404
-```
-
-DoH را HTTPS و ترجیحاً POST بفرست؛ کش نکنید. سرور `Cache-Control: no-store` برای `/api/*` و `/dns-query` می‌فرستد؛ در Cloudflare کش/Page Rule را برای host DoH دست نزنید. اگر Bot Fight/WAF چالش کند، hostname DNS را استثنا کنید. 403/502/1016 معمولاً route/WAF/SSL/cache است نه خود Go. Tunnel فقط خروجی دارد؛ پورت ۸۰۸۰ را باز نکنید.
-
-#### DNS-only + Caddy/nginx
-
-Record A/AAAA برای `dns.example.com` به IP سرور؛ یا Cloudflare proxy با SSL/origin درست. Caddy:
-
-```caddyfile
-dns.example.com {
-  reverse_proxy 127.0.0.1:8080
-}
-```
-
-Caddy TLS خودکار می‌گیرد. اگر Cloudflare در مسیر است، Full/strict و certificate origin را درست تنظیم کنید؛ ساده‌ترین حالت Tunnel است. فایروال: SSH و (در صورت direct) 80/443؛ با Tunnel پورت ۸۰۸۰ را باز نکنید. تست لایه‌به‌لایه:
-
-```bash
-curl -sS -o /dev/null -w '%{http_code}\n' https://dns.example.com/api/health
-./tools/dohq/dohq -server https://dns.example.com/dns-query -token '<DEVICE_TOKEN>' -name example.com
-```
-
-اگر origin مستقیم کار می‌کند و public نه: route/hostname، SSL، WAF/cache، و پاس شدن `Authorization`/POST را چک کنید.
-
-### کلاینت‌ها
-
-### اندروید / لینوکس / ویندوز
-
-پنل برای هر دستگاه یک platform ثبت می‌کند و در مودال enrollment، URL سرور، device ID و توکن مربوط را نشان می‌دهد. platform فقط metadata است؛ همه از همان endpoint DoH یا agent محلی استفاده می‌کنند.
-
-- **اندروید:** اپی که custom DoH و HTTP Basic auth را پشتیبانی می‌کند (مثلاً AdGuard for Android، بسته به نسخه/تنظیمات). DoH URL، username = device ID، password = device token. اگر اپ فقط یک URL می‌پذیرد، userinfo را به‌عنوان آخرین راه تست کن؛ چون URL در لاگ/هیستوری می‌ماند، فیلدهای جدا ترجیح دارد.
-- **لینوکس:** باینری `devdns` لینوکس را روی دستگاه بگذار، agent را اجرا و resolver سیستم را به `127.0.0.1:53` بده:
-  ```bash
-  ./devdns -agent-only \
-    -agent-server https://dns.example.com/dns-query \
-    -agent-token DEVICE_TOKEN
-  ```
-  سپس `systemd-resolved`، `dnsmasq` یا resolver OS را روی `127.0.0.1:53` پیکربندی کن. دو listener روی پورت ۵۳ نباشد. اپ DoH با Basic auth گزینهٔ دیگر است.
-- **ویندوز:** `devdns-windows-amd64.exe` را بگذار و agent را به‌صورت scheduled task/service اجرا کن (یا از اپ DoH با Basic auth استفاده کن) و resolver را به `127.0.0.1:53` بده:
-  ```powershell
-  .\devdns-windows-amd64.exe -agent-only `
-    -agent-server https://dns.example.com/dns-query `
-    -agent-token DEVICE_TOKEN
-  ```
-  روی Wi-Fi و تنظیمات VPN/split-tunnel تست کن.
-- **iOS:** بخش AdGuard/اپ‌های DoH را ببین؛ پروفایل بومی معمولاً Basic auth ندارد.
-
-#### Agent محلی
-
-```bash
-./devdns -agent-only \
-  -agent-listen 0.0.0.0:53 \
-  -agent-server https://dns.example.com/dns-query \
-  -agent-token '<DEVICE_TOKEN>'
-```
-
-DNS سیستم/روتر را به agent بدهید (`127.0.0.1` یا IP سرور/LAN). agent کوئری را با token به DoH می‌فرستد و سرور لاگ می‌کند. اگر DoH در دسترس نباشد، DNS fail می‌شود نه اینکه resolver دیگر را بی‌صدا استفاده کند. دو سرویس روی پورت ۵۳ نرانید. تست:
-
-```bash
-./tools/dnsq -server 127.0.0.1 -name example.com -type A
-```
-
-#### iOS/AdGuard
-
-پروفایل DNS بومی iOS معمولاً هدر/Basic را پشتیبانی نمی‌کند و ۴۰۱ (با `WWW-Authenticate: Basic realm="device-dns"`) یا ۴۰۳ برای دستگاه غیرفعال می‌گیرد. مسیر عملی: اپی مثل AdGuard for iOS که custom DoH با username/password دارد (بسته به نسخه/تنظیمات):
-
-1. DoH: `https://dns.example.com/dns-query`
-2. username = device ID (در مودال دستگاه پنل)
-3. password = device token
-4. اگر اپ فقط یک URL می‌پذیرد و userinfo را به Basic تبدیل می‌کند، می‌توانی روی دستگاه واقعی `https://<device-id>:<token>@dns.example.com/dns-query` را تست کنی؛ این آخرین راه است چون URL/userinfo در لاگ/هیستوری می‌ماند. سرور Basic را می‌پذیرد و توکن را در URL لازم نمی‌داند.
-5. تست با دامنه‌ی block‌شده.
-
-روی iOS 27 Split Tunnel، Connectivity Assist می‌تواند برای بعضی کوئری‌ها از تونل خارج شود؛ روی Wi-Fi و دیتای موبایل تست کن. اگر اپ Basic auth را پشتیبانی نمی‌کند، endpoint بدون احراز را باز نکنید؛ کلاینت/اپ با اعتبارنامه یا طراحی دیگری (مثلاً mTLS) لازم است. Fail-closed عمدی است تا resolver باز نماند.
-
-#### بقیه
-
-Desktop/browser: اگر اپ DoH با Basic/Bearer پشتیبانی کند همان URL/اعتبارنامه؛ وگرنه agent. روتر: agent روی روتر/دستیشه‌ی همیشه‌رو + DHCP DNS؛ تست با `dnsq`. هر کلاینت DoH با Basic auth می‌تواند از همان URL استفاده کند.
-
-### قوانین/نقش/فعالیت
-
-- `example.com` = apex + زیردامنه‌ها؛ `*.example.com` = فقط زیردامنه‌ها (apex نه)؛ `*.example.*`/`example.*` = glob با `path.Match`؛ `*` نقطه را هم می‌خورد (عمدی)؛ حروف بزرگ/کوچک مهم نیست؛ regex پشتیبانی نمی‌شود.
-- اولویت: device block > device allow > global allow > global block > default allow؛ priority کمتر اولویت بیشتر؛ تساوی زمان ساخت. device allow می‌تواند global block را دور بزند، ولی device block برنده است.
-- نمونه: global block `doubleclick.net`؛ device allow همان برای phone (phone resolve، بقیه block)؛ device block + device allow همان دامنه برای phone => block.
-- بدون قانون = allow. حالت default-block/whitelist-only نیست؛ برای "فقط این دامنه‌ها" نیاز به حالت پلیسی جدا دارید.
-- نقش: admin همه‌چیز (شما کاربران/رمز)، operator دستگاه/قانون/لاگ نه کاربر، viewer فقط خواندن. ادمین فعال آخر غیرفعال/حذف نمی‌شود. رمز حداقل ۸؛ session ۱۲ ساعت در حافظه، HttpOnly/SameSite=Lax، و در HTTPS Secure؛ ریاستارت جلوی کاربر را خارج می‌کند.
-- لاگ ۱۰۰۰ مورد آخر با دامنه/دستگاه/action/upstream/قانون؛ فیلتر دستگاه/action؛ شمارنده‌ها. بکاپ `data.json` شامل لاگ/هش‌هاست؛ محرمانه نگه دارید. تغییرات تنظیمات audit log جدا ندارد (فقط وضعیت فعلی و لاگ کوئری). لاگ‌ها sync می‌شوند؛ برای حجم بالا ممکن است I/O محدودکننده باشد. quota/rate limit per-device نیست.
-
-### امنیت/محدودیت
-
-- token دستگاه secret bearer است؛ گم/هک‌شدگی => Rotate token. token DoH به‌تنهایی نمی‌تواند API پنل را زنگ بزند؛ API با session کاربر محروم است.
-- پیش‌فرض allow است؛ دسترسی کامل بدون بلاک/وایت‌لیست برای استفاده شخصی فنی ممکن است، ولی فیلتر/allowlist نمی‌دهد. اگر کنترل دسترسی می‌خواهید قوانین صریح یا حالت future default-block لازم است.
-- DNSSEC/DoT/DoQ upstream/HA/quota/اپ موبایل اختصاصی در این نسخه نیست؛ تک‌نود/JSON. hardening systemd هست، ولی OS/firewall/TLS/Cloudflare مسئول شماست.
-- محیط توسعه ویندوز بود؛ باینری لینوکس cross-build و install.sh syntax-check شد، ولی اجرای کامل روی سرور لینوکسی و اپ iOS واقعی را تست کنید.
-
-### عیب‌یابی
-
-- 401/403: token/device ID/دستگاه غیرفعال/اپ که Basic/Bearer را فرستاده نیست؛ URL و فیلدهای اعتبارنامه را چک کنید.
-- 404 `/dns-query`: مسیر/هاست/route Cloudflare؛ پنل `/` و DoH `/dns-query` است.
-- 502/504/1016 Cloudflare: tunnel/route/SSL/WAF/cache؛ `/api/health` را روی origin و public تست کنید.
-- دامنه resolve می‌شود ولی از این سرویس نه: کلاینت/VPN/فیلتر DNS دیگر را استفاده می‌کند؛ پورت ۵۳/agent/تنظیمات OS/روتر.
-- NXDOMAIN/block: قانون/لاگ را ببینید؛ اگر allow انتظار داشتید precedence و enabled را چک کنید.
-- لاگ بعد از ریاستارت نیست: `-data` یکسان و قابل نوشتن برای کاربر سرویس؛ (نسخه‌های قدیمی‌تر این fix را نداشته‌اند).
-- پورت ۵۳ اشغال: resolver متناقض را متوقف/تغییر دهید؛ دو listener روی ۵۳ نرانید.
-- TLS: certificate/SNI/SSL mode/forwarding؛ origin و public جدا تست.
-- logout بعد از ریاستارت: session در حافظه است (طراحی).
-
-### تست/build
-
-```bash
-go test -count=1 ./...
-go vet ./...
-make build
-```
-
-تست‌ها: precedence، Basic/Bearer، نقش‌های API، ادمین آخر، migration، wildcard، و ماندگاری لاگ/شمارنده بعد از reload. CI gofmt/test/vet/build لینوکس را اجرا می‌کند. باینری‌های `dist/devdns-linux-amd64`، `dist/devdns-linux-arm64`، `dist/devdns-windows-amd64.exe` موجودند.
 
 ---
 

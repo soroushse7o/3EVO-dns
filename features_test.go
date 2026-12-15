@@ -293,3 +293,157 @@ func TestExitAPIAndRule(t *testing.T) {
 		t.Fatalf("exit rule missing: %s", rules)
 	}
 }
+
+func TestDefaultPolicyBlock(t *testing.T) {
+	s := newTestStore(t)
+	if got := s.GetDefaultAction(); got != "allow" {
+		t.Fatalf("default = %s, want allow", got)
+	}
+	if action, _, _ := s.Evaluate("unlisted.test", ""); action != "allow" {
+		t.Fatalf("default action = %s, want allow", action)
+	}
+	if err := s.SetDefaultAction("block"); err != nil {
+		t.Fatal(err)
+	}
+	if action, id, pattern := s.Evaluate("unlisted.test", ""); action != "block" || id != "default" || pattern != "" {
+		t.Fatalf("blocked default = %s/%s/%s", action, id, pattern)
+	}
+	if _, err := s.AddRule("global", "", "allow", "allowed.test", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if action, _, _ := s.Evaluate("allowed.test", ""); action != "allow" {
+		t.Fatalf("allow rule action = %s, want allow", action)
+	}
+	if err := s.SetDefaultAction("invalid"); err == nil {
+		t.Fatal("expected invalid default action error")
+	}
+}
+
+func TestDefaultBlockReturnsNXDOMAIN(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SetDefaultAction("block"); err != nil {
+		t.Fatal(err)
+	}
+	h := NewDohServer(s, []string{"1.1.1.1:53"})
+	msg := new(dns.Msg)
+	msg.SetQuestion("unlisted.test.", dns.TypeA)
+	resp := h.answer(msg, Device{ID: "test", Name: "test", Enabled: true})
+	if resp.Rcode != dns.RcodeNameError {
+		t.Fatalf("rcode = %d, want NXDOMAIN", resp.Rcode)
+	}
+}
+
+func TestSettingsAPI(t *testing.T) {
+	s := newTestStore(t)
+	srv := httptest.NewServer(newAPI(s).routes())
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"username":"admin","password":"password123"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status %d", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "devdns_session" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no session")
+	}
+	request := func(method, path, body string) int {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := request("GET", "/api/settings", ""); got != http.StatusOK {
+		t.Fatalf("GET settings = %d", got)
+	}
+	if got := request("PATCH", "/api/settings", `{"default_action":"block"}`); got != http.StatusOK {
+		t.Fatalf("PATCH settings = %d", got)
+	}
+	if got := s.GetDefaultAction(); got != "block" {
+		t.Fatalf("stored default = %s, want block", got)
+	}
+	if got := request("PATCH", "/api/settings", `{"default_action":"invalid"}`); got != http.StatusBadRequest {
+		t.Fatalf("invalid PATCH = %d, want 400", got)
+	}
+}
+
+func TestL4API(t *testing.T) {
+	s := newTestStore(t)
+	srv := httptest.NewServer(newAPI(s).routes())
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"username":"admin","password":"password123"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status %d", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "devdns_session" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no session")
+	}
+	post := func(path, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp = post("/api/exits", `{"name":"l4-exit","address":"192.0.2.40","priority":0}`)
+	var exit struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&exit); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	body := `{"scope":"global","action":"l4","pattern":"game.test","exit_node_id":"` + exit.ID + `","l4_protocol":"tcp","l4_destination":"127.0.0.1:443","l4_port":443,"priority":0}`
+	resp = post("/api/rules", body)
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("create l4 rule status %d: %s", resp.StatusCode, b)
+	}
+	resp.Body.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/api/rules", nil)
+	req.AddCookie(cookie)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	rules, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(rules), "127.0.0.1:443") || !strings.Contains(string(rules), `"l4_port":443`) {
+		t.Fatalf("L4 rule missing from API: %s", rules)
+	}
+}

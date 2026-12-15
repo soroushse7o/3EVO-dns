@@ -351,6 +351,37 @@ paths:
       responses:
         '204':
           description: Deleted
+  /api/settings:
+    get:
+      tags: [settings]
+      summary: Get default policy
+      responses:
+        '200':
+          description: Settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+    patch:
+      tags: [settings]
+      summary: Update default policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                default_action:
+                  type: string
+                  enum: [allow, block]
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
   /api/users:
     get:
       tags: [users]
@@ -677,7 +708,7 @@ components:
           type: string
         action:
           type: string
-          enum: [allow, block, proxy, exit]
+          enum: [allow, block, proxy, exit, l4]
         pattern:
           type: string
         node_id:
@@ -688,6 +719,13 @@ components:
           type: string
         exit_node_name:
           type: string
+        l4_protocol:
+          type: string
+          enum: [tcp, udp]
+        l4_destination:
+          type: string
+        l4_port:
+          type: integer
         note:
           type: string
         priority:
@@ -709,7 +747,7 @@ components:
           description: Required for device scope
         action:
           type: string
-          enum: [allow, block, proxy, exit]
+          enum: [allow, block, proxy, exit, l4]
         pattern:
           type: string
         node_id:
@@ -717,7 +755,17 @@ components:
           description: Required for proxy
         exit_node_id:
           type: string
-          description: Required for exit
+          description: Required for exit/l4
+        l4_protocol:
+          type: string
+          enum: [tcp, udp]
+          description: Required for l4
+        l4_destination:
+          type: string
+          description: Required for l4, host:port
+        l4_port:
+          type: integer
+          description: Required for l4, exit port
         note:
           type: string
         priority:
@@ -759,6 +807,12 @@ components:
       required: true
       schema:
         type: string
+    Settings:
+      type: object
+      properties:
+        default_action:
+          type: string
+          enum: [allow, block]
     Node:
       type: object
       properties:

@@ -4,6 +4,7 @@ let current = null;
 let devices = [];
 let nodes = [];
 let exits = [];
+let defaultAction = "allow";
 let users = [];
 
 function esc(value) {
@@ -66,6 +67,7 @@ function applyRole() {
   $("device-form").classList.toggle("hidden", !manage);
   $("rule-form").classList.toggle("hidden", !manage);
   $("exit-form").classList.toggle("hidden", !manage);
+  $("settings-form").classList.toggle("hidden", !manage);
   $("users-card").classList.toggle("hidden", current?.role !== "admin");
 }
 
@@ -75,6 +77,7 @@ function renderStats(s) {
     <div class="stat"><span>Queries</span><strong>${Number(s.queries).toLocaleString()}</strong><small>seen by panel</small></div>
     <div class="stat"><span>Blocked</span><strong>${Number(s.blocked).toLocaleString()}</strong><small>NXDOMAIN responses</small></div>
     <div class="stat"><span>Rules / users</span><strong>${s.rules} / ${s.users}</strong><small>global + device rules</small></div>
+    <div class="stat"><span>Default</span><strong>${defaultAction === "block" ? "Block (whitelist)" : "Allow"}</strong><small>unmatched queries</small></div>
   `;
 }
 
@@ -118,7 +121,7 @@ function renderRules(rules) {
           <strong>${esc(r.pattern)}</strong>
           <small class="muted">${esc(r.scope)}${r.device_name ? " · " + esc(r.device_name) : ""}</small>
         </div>
-        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.node_name ? " · node " + esc(r.node_name) : ""}${r.exit_node_name ? " · exit " + esc(r.exit_node_name) : ""}${r.note ? " · " + esc(r.note) : ""}</small>
+        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.node_name ? " · node " + esc(r.node_name) : ""}${r.exit_node_name ? " · exit " + esc(r.exit_node_name) : ""}${r.action === "l4" ? " · L4 " + esc(r.l4_protocol) + " → " + esc(r.l4_destination) + " : " + r.l4_port : ""}${r.note ? " · " + esc(r.note) : ""}</small>
       </div>
       <div class="row">
               ${canManage() ? `<label class="switch"><input type="checkbox" data-action="rule-toggle" ${r.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${r.enabled ? "enabled" : "disabled"}</span>`}
@@ -172,6 +175,15 @@ function renderExits(list) {
       </div>
     </div>
   `).join("");
+}
+
+function renderSettings(settings) {
+  defaultAction = settings.default_action === "block" ? "block" : "allow";
+  $("default-action").value = defaultAction;
+  $("policy-state").textContent = defaultAction === "block"
+    ? "Whitelist-only: unmatched queries are blocked."
+    : "Open resolver: unmatched queries are allowed.";
+  $("settings-form").classList.toggle("hidden", !canManage());
 }
 
 function renderUsers(list) {
@@ -231,10 +243,19 @@ function syncRuleAction() {
   const action = $("rule-action").value;
   const isProxy = action === "proxy";
   const isExit = action === "exit";
+  const isL4 = action === "l4";
   $("rule-node").disabled = !isProxy;
-  $("rule-exit").disabled = !isExit;
+  $("rule-exit").disabled = !(isExit || isL4);
+  $("rule-l4-protocol").disabled = !isL4;
+  $("rule-l4-destination").disabled = !isL4;
+  $("rule-l4-port").disabled = !isL4;
   if (!isProxy) $("rule-node").value = "";
-  if (!isExit) $("rule-exit").value = "";
+  if (!isExit && !isL4) $("rule-exit").value = "";
+  if (!isL4) {
+    $("rule-l4-protocol").value = "tcp";
+    $("rule-l4-destination").value = "";
+    $("rule-l4-port").value = "";
+  }
 }
 
 function syncRuleDevice() {
@@ -273,14 +294,17 @@ async function loadLogs() {
 }
 
 async function loadAll() {
-  const [summary, list, rules, logs, nodeList] = await Promise.all([
+  const [summary, list, rules, logs, nodeList, exitList, settings] = await Promise.all([
     api("/api/summary"),
     api("/api/devices"),
     api("/api/rules"),
     api("/api/logs?limit=1"),
     api("/api/nodes"),
     api("/api/exits"),
+    api("/api/settings"),
   ]);
+  renderSettings(settings);
+  renderExits(exitList);
   renderStats(summary);
   renderDevices(list);
   renderRules(rules);
@@ -433,7 +457,10 @@ $("rule-form").addEventListener("submit", async (e) => {
     device_id: scope === "device" ? $("rule-device").value : "",
     action: $("rule-action").value,
     node_id: $("rule-action").value === "proxy" ? $("rule-node").value : "",
-    exit_node_id: $("rule-action").value === "exit" ? $("rule-exit").value : "",
+    exit_node_id: ($("rule-action").value === "exit" || $("rule-action").value === "l4") ? $("rule-exit").value : "",
+    l4_protocol: $("rule-action").value === "l4" ? $("rule-l4-protocol").value : "",
+    l4_destination: $("rule-action").value === "l4" ? $("rule-l4-destination").value : "",
+    l4_port: $("rule-action").value === "l4" ? Number($("rule-l4-port").value || 0) : 0,
     pattern: $("rule-pattern").value,
     priority: Number($("rule-priority").value || 0),
     note: $("rule-note").value,
@@ -446,11 +473,35 @@ $("rule-form").addEventListener("submit", async (e) => {
     toast("Choose an exit for an exit rule");
     return;
   }
+  if (body.action === "l4") {
+    if (!body.exit_node_id) {
+      toast("Choose an exit for an L4 rule");
+      return;
+    }
+    if (!body.l4_destination || !body.l4_port || body.l4_port < 1 || body.l4_port > 65535) {
+      toast("Enter a valid destination host:port and exit port");
+      return;
+    }
+  }
   try {
     await api("/api/rules", { method: "POST", body });
     $("rule-pattern").value = "";
     $("rule-note").value = "";
     await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/settings", {
+      method: "PATCH",
+      body: { default_action: $("default-action").value },
+    });
+    await loadAll();
+    toast("Default policy updated");
   } catch (err) {
     toast(err.message);
   }

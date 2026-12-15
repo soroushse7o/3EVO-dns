@@ -90,6 +90,25 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>Default policy</h2>
+          <span id="policy-state" class="muted"></span>
+        </div>
+        <form id="settings-form" class="inline-form">
+          <label for="default-action">Unmatched queries</label>
+          <select id="default-action">
+            <option value="allow">Allow (open resolver)</option>
+            <option value="block">Block (whitelist-only)</option>
+          </select>
+          <button id="save-default" type="submit">Save</button>
+        </form>
+        <p class="muted small">Whitelist-only: only explicit allow/proxy/exit/l4 rules resolve; everything else returns NXDOMAIN. Use this mode for testing and for strict filtering.</p>
+        <p class="muted small">Plain DNS for routers/consoles is enabled at startup with <code>-plain-dns-listen</code> and a source-IP allowlist (<code>-plain-allow-cidrs</code>); it is a listener setting, not a per-rule panel action.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Rules</h2>      <section class="card">
+        <div class="card-head">
           <h2>Rules</h2>
           <span class="muted">Precedence: device block &gt; device allow &gt; global block &gt; global allow &gt; default allow.</span>
         </div>
@@ -113,6 +132,12 @@
           <select id="rule-exit" disabled>
             <option value="">No exit</option>
           </select>
+          <select id="rule-l4-protocol" disabled>
+            <option value="tcp">TCP</option>
+            <option value="udp">UDP</option>
+          </select>
+          <input id="rule-l4-destination" placeholder="destination host:port (e.g. 1.1.1.1:443)" disabled>
+          <input id="rule-l4-port" type="number" min="1" max="65535" placeholder="exit port (e.g. 443)" disabled>
           <input id="rule-pattern" placeholder="example.com or *.example.com" required>
           <input id="rule-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
           <input id="rule-note" placeholder="Note (optional)">
