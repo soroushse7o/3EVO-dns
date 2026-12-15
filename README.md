@@ -48,7 +48,7 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 - **Device certificate enrollment.** `POST /api/devices/{id}/certificate` (admin) returns a certificate, private key, SPKI SHA-256, and expiry. The key is returned once. Store it in the device/agent secret store.
 - **TOTP.** Optional second factor for panel users. Enrollment returns a QR image, otpauth URI, and secret; login requires `totp` when enabled. Replay within the same 30-second step is rejected.
 - **LDAP.** Optional LDAP/LDAPS authentication for panel logins. The service bind account searches for the user; the supplied user password is then bound. The username must exist and be active in the panel. LDAP is an authentication source only — there is no automatic group/role mapping in this version.
-- **ACME.** Optional `-acme-domain` obtains/renews an HTTPS certificate via HTTP-01 (`certmagic`) and serves the panel/DoH on `-acme-tls-listen`; DoT/DoQ reuse the same certmagic TLS config with mTLS. You must control port 80 and have a real domain (not an IP) for public ACME. If ACME is not configured, use `-cert/-key` or a reverse proxy.
+- **ACME.** Optional `-acme-domain` obtains/renews an HTTPS certificate and serves the panel/DoH on `-acme-tls-listen`; DoT/DoQ reuse the same certmagic TLS config with mTLS. By default it uses HTTP-01 and requires inbound port 80 plus a DNS record that points directly at the server. With `CF_API_TOKEN` (or `-cloudflare-token`) it uses Cloudflare DNS-01, which also works for Cloudflare-proxied names. You need a real domain (not an IP). If ACME is not configured, use `-cert/-key` or a reverse proxy.
 
 ## Request flow
 
@@ -90,6 +90,7 @@ install-remote.sh                One-line release installer (curl | sudo bash)
 deploy/systemd/devdns.service    reference unit (install.sh generates its own)
 tools/dnsq/                      plain DNS test client
 tools/dohq/                      DoH test client
+tools/mtlsclient/                DoT/DoQ mTLS diagnostic client
 dist/                            prebuilt binaries
 Makefile                         build/test convenience targets
 .github/workflows/ci.yml         CI: gofmt, test, vet, Linux build
@@ -149,7 +150,7 @@ sudo DOT_LISTEN=:853 DOQ_LISTEN=:853 ./install.sh
 sudo ACME_DOMAIN=dns.example.com ACME_EMAIL=you@example.com ./install.sh
 ```
 
-`ACME_DOMAIN` requires `ACME_EMAIL`, a real DNS name, and inbound ports 80/443. The unit gets `CAP_NET_BIND_SERVICE` for that mode. DoT/DoQ use the same mTLS device-certificate model described below.
+`ACME_DOMAIN` requires `ACME_EMAIL`, a real DNS name, and inbound ports 80/443 for HTTP-01. The unit gets `CAP_NET_BIND_SERVICE` for that mode. For Cloudflare DNS-01 (works behind the orange cloud), set `CF_API_TOKEN` to a scoped API token with zone DNS read/write; the installer stores it in `/etc/devdns/cloudflare` (0640 root:devdns) and loads it via `EnvironmentFile`. DoT/DoQ use the same mTLS device-certificate model described below.
 
 If the one-liner fails, do not paste the script into a file unless the URL line is intact. Use the one-liner, or download the script and debug it:
 

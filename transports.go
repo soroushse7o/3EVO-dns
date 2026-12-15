@@ -64,25 +64,33 @@ type authTLSListener struct {
 }
 
 func (l *authTLSListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	tcp, ok := c.(*tls.Conn)
-	if !ok {
-		c.Close()
-		return nil, fmt.Errorf("expected TLS connection")
-	}
-	if !tcp.ConnectionState().HandshakeComplete {
-		if err := tcp.HandshakeContext(context.Background()); err != nil {
-			tcp.Close()
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
 			return nil, err
 		}
+		tcp, ok := c.(*tls.Conn)
+		if !ok {
+			c.Close()
+			continue
+		}
+		if !tcp.ConnectionState().HandshakeComplete {
+			if err := tcp.HandshakeContext(context.Background()); err != nil {
+				// A missing/invalid client certificate must not take down
+				// the whole DoT listener; close this connection and keep accepting.
+				tcp.Close()
+				continue
+			}
+		}
+		id := deviceIDFromCertificates(l.store, tcp.ConnectionState().PeerCertificates)
+		if id == "" {
+			tcp.Close()
+			continue
+		}
+		key := tcp.RemoteAddr().String()
+		l.reg.set(key, id)
+		return &trackedConn{Conn: tcp, reg: l.reg, key: key}, nil
 	}
-	id := deviceIDFromCertificates(l.store, tcp.ConnectionState().PeerCertificates)
-	key := tcp.RemoteAddr().String()
-	l.reg.set(key, id)
-	return &trackedConn{Conn: tcp, reg: l.reg, key: key}, nil
 }
 
 func deviceIDFromCertificates(store *Store, certs []*x509.Certificate) string {

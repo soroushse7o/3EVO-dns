@@ -22,6 +22,7 @@ ACME_DOMAIN="${ACME_DOMAIN:-}"
 ACME_EMAIL="${ACME_EMAIL:-}"
 ACME_HTTP_LISTEN="${ACME_HTTP_LISTEN:-:80}"
 ACME_TLS_LISTEN="${ACME_TLS_LISTEN:-:443}"
+CF_API_TOKEN="${CF_API_TOKEN:-}"
 
 usage() {
   cat <<EOF
@@ -43,6 +44,7 @@ Environment:
   ACME_EMAIL       ACME account email
   ACME_HTTP_LISTEN ACME HTTP-01 listen address (default: :80)
   ACME_TLS_LISTEN  ACME HTTPS listen address (default: :443)
+  CF_API_TOKEN     Cloudflare API token for DNS-01 ACME (scoped to Zone.DNS/Zone:Read)
 EOF
 }
 
@@ -158,6 +160,14 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 "
 fi
 
+if [ -n "$CF_API_TOKEN" ]; then
+  umask 077
+  printf 'CF_API_TOKEN=%q
+' "$CF_API_TOKEN" > /etc/devdns/cloudflare
+  chown root:devdns /etc/devdns/cloudflare
+  chmod 640 /etc/devdns/cloudflare
+fi
+
 cat > "/etc/systemd/system/${SERVICE_NAME}" <<EOF
 [Unit]
 Description=device-dns DoH panel
@@ -168,6 +178,7 @@ Wants=network-online.target
 Type=simple
 User=devdns
 Group=devdns
+EnvironmentFile=-/etc/devdns/cloudflare
 WorkingDirectory=${DATA_DIR}
 ExecStart=${BINARY} -listen ${LISTEN} -data ${DATA_DIR}/data.json -upstream ${UPSTREAM} -admin-password-file ${CONFIG_DIR}/admin-password${EXTRA_ARGS}
 Restart=on-failure

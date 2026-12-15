@@ -45,6 +45,7 @@ func main() {
 	acmeEmail := flag.String("acme-email", "", "ACME account email")
 	acmeHTTPListen := flag.String("acme-http-listen", ":80", "ACME HTTP-01 listen address")
 	acmeTLSListen := flag.String("acme-tls-listen", ":443", "ACME HTTPS/DoH listen address")
+	cloudflareToken := flag.String("cloudflare-token", "", "Cloudflare API token for DNS-01 ACME (or set CF_API_TOKEN)")
 	flag.Parse()
 
 	if *agentOnly {
@@ -143,7 +144,11 @@ func main() {
 			log.Fatal("-acme-domain requires -acme-email")
 		}
 		var err error
-		acmeTLS, err = startACME(*acmeDomain, *acmeEmail, *acmeHTTPListen, *acmeTLSListen, requestSecurity(requestLogger(mux)), caDirPath)
+		cfToken := *cloudflareToken
+		if cfToken == "" {
+			cfToken = os.Getenv("CF_API_TOKEN")
+		}
+		acmeTLS, err = startACME(*acmeDomain, *acmeEmail, *acmeHTTPListen, *acmeTLSListen, cfToken, requestSecurity(requestLogger(mux)), caDirPath)
 		if err != nil {
 			log.Fatalf("ACME: %v", err)
 		}

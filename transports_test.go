@@ -2,8 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
 	"testing"
 	"time"
@@ -208,5 +215,107 @@ func TestDOTAndDoQWithDeviceCertificate(t *testing.T) {
 	}
 	if qresp.Rcode != dns.RcodeNameError {
 		t.Fatalf("DoQ rcode = %d, want NXDOMAIN", qresp.Rcode)
+	}
+}
+
+func TestAuthTLSListenerSurvivesBadClientCertificate(t *testing.T) {
+	ca, err := LoadOrCreateCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newDOTTestStore(t, ca)
+	deviceID := s.DevicesView()[0].ID
+
+	clientPEM, clientKey, sha, _, err := ca.IssueClientCert(deviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetDeviceCert(deviceID, sha); err != nil {
+		t.Fatal(err)
+	}
+	clientCert, err := tls.X509KeyPair(clientPEM, clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serverPEM, serverKey, err := ca.IssueServerCert([]string{"localhost"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert, err := tls.X509KeyPair(serverPEM, serverKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	badKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "bad-client"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &badKey.PublicKey, badKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(badKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCert, err := tls.X509KeyPair(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tlsLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    ca.Pool(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tlsLn.Close()
+	ln := &authTLSListener{Listener: tlsLn, reg: newTLSRegistry(), store: s}
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+
+	if badConn, err := tls.Dial("tcp", tlsLn.Addr().String(), &tls.Config{
+		Certificates:       []tls.Certificate{badCert},
+		InsecureSkipVerify: true,
+	}); err == nil {
+		badConn.Close()
+		t.Log("bad certificate was accepted unexpectedly")
+	} else {
+		t.Logf("bad certificate rejected: %v", err)
+	}
+
+	goodConn, err := tls.Dial("tcp", tlsLn.Addr().String(), &tls.Config{
+		RootCAs:      ca.Pool(),
+		Certificates: []tls.Certificate{clientCert},
+		ServerName:   "localhost",
+	})
+	if err != nil {
+		t.Fatalf("good connection after bad certificate: %v", err)
+	}
+	goodConn.Close()
+	select {
+	case c := <-accepted:
+		c.Close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener stopped accepting after a bad client certificate")
 	}
 }

@@ -8,22 +8,33 @@ import (
 	"path/filepath"
 
 	"github.com/caddyserver/certmagic"
+	"github.com/libdns/cloudflare"
 )
 
-// startACME obtains/renews a certificate for domain using HTTP-01 and returns
-// a tls.Config with GetCertificate wired to certmagic. The caller must serve
-// the returned config on the TLS port and also serve issuer.HTTPChallengeHandler
-// on port 80 (startACME starts that listener internally).
-func startACME(domain, email, httpListen, tlsListen string, handler http.Handler, caDir string) (*tls.Config, error) {
+// startACME obtains/renews a certificate for domain. When cloudflareToken is
+// non-empty it uses Cloudflare DNS-01; otherwise it uses HTTP-01. It returns a
+// tls.Config with GetCertificate wired to certmagic.
+func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, handler http.Handler, caDir string) (*tls.Config, error) {
 	if domain == "" {
 		return nil, nil
 	}
 	cache := certmagic.NewCache(certmagic.CacheOptions{})
-	issuer := certmagic.NewACMEIssuer(nil, certmagic.ACMEIssuer{
+	acmeIssuer := certmagic.ACMEIssuer{
 		Email:                   email,
 		Agreed:                  true,
 		DisableTLSALPNChallenge: true,
-	})
+	}
+	if cloudflareToken != "" {
+		acmeIssuer.DisableHTTPChallenge = true
+		acmeIssuer.DNS01Solver = &certmagic.DNS01Solver{
+			DNSManager: certmagic.DNSManager{
+				DNSProvider: &cloudflare.Provider{APIToken: cloudflareToken},
+			},
+		}
+	} else {
+		acmeIssuer.DNS01Solver = nil
+	}
+	issuer := certmagic.NewACMEIssuer(nil, acmeIssuer)
 	cm := certmagic.New(cache, certmagic.Config{
 		Issuers: []certmagic.Issuer{issuer},
 		Storage: &certmagic.FileStorage{Path: filepath.Join(caDir, "acme")},
@@ -35,13 +46,17 @@ func startACME(domain, email, httpListen, tlsListen string, handler http.Handler
 		}
 	}()
 
-	challenge := issuer.HTTPChallengeHandler(http.NotFoundHandler())
-	go func() {
-		log.Printf("ACME HTTP-01 challenge on %s", httpListen)
-		if err := (&http.Server{Addr: httpListen, Handler: challenge}).ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("ACME HTTP challenge server: %v", err)
-		}
-	}()
+	if cloudflareToken == "" {
+		challenge := issuer.HTTPChallengeHandler(http.NotFoundHandler())
+		go func() {
+			log.Printf("ACME HTTP-01 challenge on %s", httpListen)
+			if err := (&http.Server{Addr: httpListen, Handler: challenge}).ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("ACME HTTP challenge server: %v", err)
+			}
+		}()
+	} else {
+		log.Printf("ACME DNS-01 (Cloudflare) challenge enabled for %s", domain)
+	}
 
 	tlsCfg := cm.TLSConfig()
 	log.Printf("ACME TLS config ready for %s on %s", domain, tlsListen)

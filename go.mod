@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/caddyserver/certmagic v0.23.0
 	github.com/go-ldap/ldap/v3 v3.4.10
+	github.com/libdns/cloudflare v0.2.2
 	github.com/miekg/dns v1.1.74
 	github.com/pquerna/otp v1.4.0
 	github.com/quic-go/quic-go v0.66.0
@@ -19,7 +20,7 @@ require (
 	github.com/go-asn1-ber/asn1-ber v1.5.7 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.10 // indirect
-	github.com/libdns/libdns v1.0.0-beta.1 // indirect
+	github.com/libdns/libdns v1.1.0 // indirect
 	github.com/mholt/acmez/v3 v3.1.2 // indirect
 	github.com/zeebo/blake3 v0.2.4 // indirect
 	go.uber.org/multierr v1.11.0 // indirect

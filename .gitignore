@@ -39,3 +39,5 @@ devdns-test
 devdns-test~
 
 dist-v110/
+
+dist-v*/
