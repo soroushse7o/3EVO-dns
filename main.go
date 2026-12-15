@@ -16,6 +16,8 @@ import (
 	"github.com/miekg/dns"
 )
 
+const appVersion = "1.5.0"
+
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8080", "panel/API address (HTTP unless -cert/-key are set)")
 	trustedProxiesCSV := flag.String("trusted-proxy", "127.0.0.0/8,::1/128", "comma-separated CIDRs allowed to set X-Forwarded-For (e.g. Cloudflare Tunnel local proxy)")
@@ -35,6 +37,13 @@ func main() {
 	doqListen := flag.String("doq-listen", "", "optional DoQ (DNS over QUIC) UDP listen address, e.g. :853")
 	exitListen := flag.String("exit-listen", "", "optional SNI exit proxy TCP listen address, e.g. :8443")
 	exitDestPort := flag.Int("exit-dest-port", 443, "destination port used by the SNI exit proxy")
+	exitAgentPanel := flag.String("exit-agent-panel", "", "optional panel HTTPS/mTLS URL for a separate exit agent (e.g. https://panel.example:9090)")
+	exitAgentCert := flag.String("exit-agent-cert", "", "exit agent client certificate PEM (mTLS)")
+	exitAgentKey := flag.String("exit-agent-key", "", "exit agent client private key PEM")
+	exitAgentListen := flag.String("exit-agent-listen", "127.0.0.1:9090", "exit agent control listener (mTLS) on the panel")
+	exitAgentDestPort := flag.Int("exit-agent-dest-port", 443, "origin port used by the exit agent SNI proxy")
+	exitAgentProxyListen := flag.String("exit-agent-proxy-listen", "127.0.0.1:18443", "exit agent SNI/L4 listen address (separate from the control listener)")
+	exitAgentInsecure := flag.Bool("exit-agent-insecure", false, "exit agent: skip panel TLS verification (development only)")
 	plainDNSListen := flag.String("plain-dns-listen", "", "optional plain DNS UDP/TCP listen address for routers/consoles (e.g. :53)")
 	plainAllowCIDRs := flag.String("plain-allow-cidrs", defaultPlainAllowCIDRs, "comma-separated CIDRs allowed to use plain DNS")
 	caDir := flag.String("ca-dir", "", "directory for the device certificate CA (default: <data-dir>/ca)")
@@ -176,6 +185,50 @@ func main() {
 		if err != nil {
 			log.Fatalf("ACME: %v", err)
 		}
+	}
+
+	// Separate mTLS control listener for exit agents. Agents present a client
+	// certificate signed by the panel CA; the panel maps its SPKI hash to an agent.
+	agentServerCert := tls.Certificate{}
+	if acmeTLS != nil && len(acmeTLS.Certificates) > 0 {
+		agentServerCert = acmeTLS.Certificates[0]
+	} else {
+		cert, err := ensureServerTLS(ca, caDirPath, *certFile, *keyFile, *tlsName)
+		if err != nil {
+			log.Fatalf("agent server TLS: %v", err)
+		}
+		agentServerCert = cert
+	}
+	agentTLS := &tls.Config{
+		Certificates: []tls.Certificate{agentServerCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    ca.Pool(),
+		MinVersion:   tls.VersionTLS12,
+	}
+	agentMux := http.NewServeMux()
+	agentMux.HandleFunc("/api/agent/config", api.handleAgentConfig)
+	agentMux.HandleFunc("/api/agent/heartbeat", api.handleAgentHeartbeat)
+	go func() {
+		agentSrv := &http.Server{
+			Addr:              *exitAgentListen,
+			Handler:           requestLogger(agentMux),
+			TLSConfig:         agentTLS,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		log.Printf("exit agent mTLS control listener on %s", *exitAgentListen)
+		if err := agentSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+			log.Printf("exit agent control listener stopped: %v", err)
+		}
+	}()
+	if *exitAgentPanel != "" {
+		if *exitAgentCert == "" || *exitAgentKey == "" {
+			log.Fatal("-exit-agent-panel needs -exit-agent-cert and -exit-agent-key")
+		}
+		go func() {
+			if err := runExitAgent(*exitAgentPanel, *exitAgentCert, *exitAgentKey, *exitAgentListen, *exitAgentProxyListen, *exitAgentDestPort, *exitAgentInsecure); err != nil {
+				log.Printf("exit agent stopped: %v", err)
+			}
+		}()
 	}
 
 	if *dotListen != "" || *doqListen != "" {

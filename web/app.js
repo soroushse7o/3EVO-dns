@@ -4,6 +4,8 @@ let current = null;
 let devices = [];
 let nodes = [];
 let exits = [];
+let groups = [];
+let agents = [];
 let defaultAction = "allow";
 let users = [];
 
@@ -68,6 +70,8 @@ function applyRole() {
   $("rule-form").classList.toggle("hidden", !manage);
   $("exit-form").classList.toggle("hidden", !manage);
   $("settings-form").classList.toggle("hidden", !manage);
+  $("group-form").classList.toggle("hidden", !manage);
+  $("agent-form").classList.toggle("hidden", !manage);
   $("users-card").classList.toggle("hidden", current?.role !== "admin");
 }
 
@@ -127,6 +131,53 @@ function renderRules(rules) {
               ${canManage() ? `<label class="switch"><input type="checkbox" data-action="rule-toggle" ${r.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${r.enabled ? "enabled" : "disabled"}</span>`}
               ${canManage() ? '<button class="danger small" data-action="rule-delete">Delete</button>' : ""}
             </div>
+    </div>
+  `).join("");
+}
+
+function renderAgents(list) {
+  agents = list;
+  const box = $("#agents");
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">No agents yet. Add an agent, issue its certificate, then run the exit agent binary with the cert/key.</p>';
+    return;
+  }
+  box.innerHTML = list.map((a) => `
+    <div class="rule" data-id="${esc(a.id)}">
+      <div class="rule-main">
+        <div class="row"><span class="badge ${a.enabled ? "allow" : "block"}">${esc(a.name)}</span>
+          <small class="muted">exit ${esc(a.exit_name || a.exit_id)} · ${a.enabled ? "enabled" : "disabled"}</small>
+        </div>
+        <small class="muted">last seen ${esc(a.last_seen || "—")} · version ${esc(a.version || "—")}</small>
+      </div>
+      <div class="row">
+        ${canManage() ? '<button class="ghost small" data-action="agent-cert">Certificate</button>' : ""}
+        ${canManage() ? '<label class="switch"><input type="checkbox" data-action="agent-toggle" ${a.enabled ? "checked" : ""}><span></span></label>' : '<span class="muted small">' + (a.enabled ? "enabled" : "disabled") + '</span>'}
+        ${canManage() ? '<button class="danger small" data-action="agent-delete">Delete</button>' : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+function renderGroups(list) {
+  groups = list;
+  const box = $("#groups");
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">No groups yet. Groups are a convenience layer; explicit rules still win.</p>';
+    return;
+  }
+  box.innerHTML = list.map((g) => `
+    <div class="rule" data-id="${esc(g.id)}">
+      <div class="rule-main">
+        <div class="row"><span class="badge ${g.enabled ? "allow" : "block"}">${esc(g.name)}</span>
+          <small class="muted">${esc(g.pattern || g.regex || g.geosite || "—")}</small>
+        </div>
+        <small class="muted">exits: ${g.exit_names.map((n) => esc(n)).join(", ") || "—"} · priority ${g.priority} · ${g.enabled ? "enabled" : "disabled"}${g.l4_protocol ? " · L4 " + esc(g.l4_protocol) + " → " + esc(g.l4_destination) + " : " + g.l4_port : ""}</small>
+      </div>
+      <div class="row">
+        ${canManage() ? `<label class="switch"><input type="checkbox" data-action="group-toggle" ${g.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${g.enabled ? "enabled" : "disabled"}</span>`}
+        ${canManage() ? `<button class="danger small" data-action="group-delete">Delete</button>` : ""}
+      </div>
     </div>
   `).join("");
 }
@@ -239,6 +290,20 @@ function populateRuleExits(selected = "") {
   ).join("");
 }
 
+function populateGroupExits() {
+  const sel = $("#group-exits");
+  sel.innerHTML = exits.filter((n) => n.enabled).map((n) =>
+    `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.address)})</option>`
+  ).join("");
+}
+
+function populateAgentExits() {
+  const sel = $("#agent-exit");
+  sel.innerHTML = '<option value="">Exit</option>' + exits.filter((n) => n.enabled).map((n) =>
+    `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.address)})</option>`
+  ).join("");
+}
+
 function syncRuleAction() {
   const action = $("rule-action").value;
   const isProxy = action === "proxy";
@@ -294,7 +359,7 @@ async function loadLogs() {
 }
 
 async function loadAll() {
-  const [summary, list, rules, logs, nodeList, exitList, settings] = await Promise.all([
+  const [summary, list, rules, logs, nodeList, exitList, settings, groupList, agentList] = await Promise.all([
     api("/api/summary"),
     api("/api/devices"),
     api("/api/rules"),
@@ -302,9 +367,13 @@ async function loadAll() {
     api("/api/nodes"),
     api("/api/exits"),
     api("/api/settings"),
+    api("/api/groups"),
+    api("/api/agents"),
   ]);
   renderSettings(settings);
   renderExits(exitList);
+  renderGroups(groupList);
+  renderAgents(agentList);
   renderStats(summary);
   renderDevices(list);
   renderRules(rules);
@@ -312,6 +381,8 @@ async function loadAll() {
   populateRuleDevices();
   populateRuleNodes();
   populateRuleExits();
+  populateGroupExits();
+  populateAgentExits();
   if (current?.role === "admin") {
     renderUsers(await api("/api/users"));
   }
@@ -431,6 +502,75 @@ $("devices").addEventListener("click", async (e) => {
   }
 });
 
+document.addEventListener("change", async (e) => {
+  const box = e.target.closest('input[data-action="group-toggle"]');
+  if (!box) return;
+  const id = box.closest("[data-id]").dataset.id;
+  try {
+    const g = (await api(`/api/groups/${encodeURIComponent(id)}`, { method: "GET" }));
+    await api(`/api/groups/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: { name: g.name, pattern: g.pattern, regex: g.regex, geosite: g.geosite, exit_ids: g.exit_ids, l4_protocol: g.l4_protocol, l4_destination: g.l4_destination, l4_port: g.l4_port, priority: g.priority, enabled: box.checked, note: g.note },
+    });
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest('button[data-action="group-delete"]');
+  if (!btn) return;
+  if (!confirm("Delete this group?")) return;
+  const id = btn.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/groups/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await loadAll();
+    toast("Group deleted");
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const box = e.target.closest('input[data-action="agent-toggle"]');
+  if (!box) return;
+  const id = box.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: { enabled: box.checked } });
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+document.addEventListener("click", async (e) => {
+  const certBtn = e.target.closest('button[data-action="agent-cert"]');
+  if (certBtn) {
+    const id = certBtn.closest("[data-id]").dataset.id;
+    try {
+      const d = await api(`/api/agents/${encodeURIComponent(id)}/certificate`, { method: "POST" });
+      $("#cert-title").textContent = "Agent certificate (shown once)";
+      $("#cert-pre").value = d.cert_pem + "\n" + d.key_pem;
+      $("#cert-modal").classList.remove("hidden");
+    } catch (err) {
+      toast(err.message);
+    }
+    return;
+  }
+  const del = e.target.closest('button[data-action="agent-delete"]');
+  if (!del) return;
+  if (!confirm("Delete this agent?")) return;
+  const id = del.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await loadAll();
+    toast("Agent deleted");
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
 $("devices").addEventListener("change", async (e) => {
   const box = e.target.closest('input[data-action="toggle"]');
   if (!box) return;
@@ -488,6 +628,49 @@ $("rule-form").addEventListener("submit", async (e) => {
     $("rule-pattern").value = "";
     $("rule-note").value = "";
     await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("group-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const exitIDs = Array.from($("#group-exits").selectedOptions).map((o) => o.value);
+  if (!exitIDs.length) {
+    toast("Choose at least one exit");
+    return;
+  }
+  try {
+    await api("/api/groups", {
+      method: "POST",
+      body: {
+        name: $("#group-name").value,
+        pattern: $("#group-pattern").value,
+        regex: $("#group-regex").value,
+        geosite: $("#group-geosite").value,
+        exit_ids: exitIDs,
+        priority: Number($("#group-priority").value || 0),
+        enabled: true,
+      },
+    });
+    $("#group-name").value = "";
+    $("#group-pattern").value = "";
+    $("#group-regex").value = "";
+    $("#group-geosite").value = "";
+    await loadAll();
+    toast("Group added");
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("agent-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/agents", { method: "POST", body: { name: $("#agent-name").value, exit_id: $("#agent-exit").value } });
+    $("#agent-name").value = "";
+    await loadAll();
+    toast("Agent added. Issue its certificate and run the agent binary.");
   } catch (err) {
     toast(err.message);
   }

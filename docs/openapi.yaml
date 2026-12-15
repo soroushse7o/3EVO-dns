@@ -382,6 +382,244 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Settings'
+  /api/groups:
+    get:
+      tags: [groups]
+      summary: List groups
+      responses:
+        '200':
+          description: Groups
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Group'
+    post:
+      tags: [groups]
+      summary: Create a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                pattern: {type: string}
+                regex: {type: string}
+                geosite: {type: string}
+                exit_ids: {type: array, items: {type: string}}
+                l4_protocol: {type: string, enum: [tcp, udp]}
+                l4_destination: {type: string}
+                l4_port: {type: integer}
+                priority: {type: integer}
+                enabled: {type: boolean}
+                note: {type: string}
+      responses:
+        '200':
+          description: Group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+  /api/groups/{id}:
+    get:
+      tags: [groups]
+      summary: Get a group
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+    patch:
+      tags: [groups]
+      summary: Update a group
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                pattern: {type: string}
+                regex: {type: string}
+                geosite: {type: string}
+                exit_ids: {type: array, items: {type: string}}
+                l4_protocol: {type: string, enum: [tcp, udp]}
+                l4_destination: {type: string}
+                l4_port: {type: integer}
+                priority: {type: integer}
+                enabled: {type: boolean}
+                note: {type: string}
+      responses:
+        '200':
+          description: Group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+    delete:
+      tags: [groups]
+      summary: Delete a group
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Deleted
+  /api/v2/groups:
+    get:
+      tags: [groups]
+      summary: List groups (API v2)
+      responses:
+        '200':
+          description: Groups
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Group'
+  /api/v2/groups/{id}:
+    get:
+      tags: [groups]
+      summary: Get a group (API v2)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+  /api/v2/exits:
+    get:
+      tags: [exits]
+      summary: List exits (API v2)
+      responses:
+        '200':
+          description: Exits
+          content:
+            application/json:
+              schema:
+                type: array
+  /api/v2/rules:
+    get:
+      tags: [rules]
+      summary: List rules (API v2)
+      responses:
+        '200':
+          description: Rules
+          content:
+            application/json:
+              schema:
+                type: array
+  /api/v2/devices:
+    get:
+      tags: [devices]
+      summary: List devices (API v2)
+      responses:
+        '200':
+          description: Devices
+          content:
+            application/json:
+              schema:
+                type: array
+  /api/v2/summary:
+    get:
+      tags: [summary]
+      summary: Summary (API v2)
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/version:
+    get:
+      tags: [system]
+      summary: Version
+      responses:
+        '200':
+          description: Version
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/agents:
+    get:
+      tags: [agents]
+      summary: List exit agents
+      responses:
+        '200':
+          description: Agents
+          content:
+            application/json:
+              schema:
+                type: array
+    post:
+      tags: [agents]
+      summary: Create an exit agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                exit_id: {type: string}
+      responses:
+        '200':
+          description: Agent
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/agents/{id}/certificate:
+    post:
+      tags: [agents]
+      summary: Issue a one-time mTLS client certificate for an agent
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Certificate and private key
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v2/agents:
+    get:
+      tags: [agents]
+      summary: List exit agents (API v2)
+      responses:
+        '200':
+          description: Agents
+          content:
+            application/json:
+              schema:
+                type: array
+  /api/v2/version:
+    get:
+      tags: [system]
+      summary: Version (API v2)
+      responses:
+        '200':
+          description: Version
+          content:
+            application/json:
+              schema:
+                type: object
   /api/users:
     get:
       tags: [users]
@@ -807,6 +1045,23 @@ components:
       required: true
       schema:
         type: string
+    Group:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        pattern: {type: string}
+        regex: {type: string}
+        geosite: {type: string}
+        exit_ids: {type: array, items: {type: string}}
+        exit_names: {type: array, items: {type: string}}
+        l4_protocol: {type: string, enum: [tcp, udp]}
+        l4_destination: {type: string}
+        l4_port: {type: integer}
+        enabled: {type: boolean}
+        priority: {type: integer}
+        created: {type: string}
+        note: {type: string}
     Settings:
       type: object
       properties:

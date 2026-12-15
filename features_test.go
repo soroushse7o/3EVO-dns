@@ -447,3 +447,114 @@ func TestL4API(t *testing.T) {
 		t.Fatalf("L4 rule missing from API: %s", rules)
 	}
 }
+
+func TestGroupsSelectExitAndRegex(t *testing.T) {
+	s := newTestStore(t)
+	e1, _ := s.AddExitNode("eu", "192.0.2.10", 0)
+	e2, _ := s.AddExitNode("us", "192.0.2.20", 10)
+	g, err := s.AddGroup("Swiss games", "*.swiss.test", "", "", []string{e1.ID, e2.ID}, "", "", 0, 5, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = g
+	if action, id, pattern := s.Evaluate("game.swiss.test", ""); action != "exit" || id != "group:"+g.ID || pattern != "Swiss games" {
+		t.Fatalf("group eval = %q %q %q", action, id, pattern)
+	}
+	if action, id, _ := s.Evaluate("other.test", ""); action != "allow" || id != "default" {
+		t.Fatalf("non-group eval = %q %q", action, id)
+	}
+	// regex group is independent and should override the default, not the wildcard group below.
+	rg, _ := s.AddGroup("Regex", "", `^regex\.example\.com$`, "", []string{e2.ID}, "", "", 0, 0, "")
+	if action, id, _ := s.Evaluate("regex.example.com", ""); action != "exit" || id != "group:"+rg.ID {
+		t.Fatalf("regex group eval = %q %q", action, id)
+	}
+}
+
+func TestGroupAPI(t *testing.T) {
+	s := newTestStore(t)
+	srv := httptest.NewServer(newAPI(s).routes())
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"username":"admin","password":"password123"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status %d", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "devdns_session" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no session")
+	}
+	do := func(method, path, body string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	e1, _ := s.AddExitNode("api-exit", "192.0.2.31", 0)
+	resp = do("POST", "/api/groups", `{"name":"API group","pattern":"api.test","exit_ids":["`+e1.ID+`"],"priority":0,"enabled":true}`)
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("create group status %d: %s", resp.StatusCode, b)
+	}
+	var g map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&g); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if g["id"] == nil || g["name"] != "API group" {
+		t.Fatalf("group response = %v", g)
+	}
+	resp = do("GET", "/api/groups", "")
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("list groups status %d", resp.StatusCode)
+	}
+	var groups []map[string]any
+	json.NewDecoder(resp.Body).Decode(&groups)
+	resp.Body.Close()
+	if len(groups) != 1 || groups[0]["name"] != "API group" {
+		t.Fatalf("groups = %v", groups)
+	}
+	resp = do("DELETE", "/api/groups/"+g["id"].(string), "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete group status %d", resp.StatusCode)
+	}
+}
+
+func TestGroupFailoverUsesHealthyExit(t *testing.T) {
+	s := newTestStore(t)
+	good, _ := s.AddExitNode("good", "192.0.2.40", 0)
+	bad, _ := s.AddExitNode("bad", "192.0.2.41", 1)
+	g, err := s.AddGroup("failover", "fail.test", "", "", []string{good.ID, bad.ID}, "", "", 0, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = g
+	old := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	if _, err := s.SetExitHeartbeat(bad.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	action, id, _ := s.Evaluate("game.fail.test", "")
+	if action != "exit" || id != "group:"+g.ID {
+		t.Fatalf("expected group exit, got %q %q", action, id)
+	}
+	chosen, ok := s.GroupSelectedExit("game.fail.test")
+	if !ok || chosen.ID != good.ID {
+		t.Fatalf("selected exit = %s (ok %v), want %s", chosen.ID, ok, good.ID)
+	}
+}

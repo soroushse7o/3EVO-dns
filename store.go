@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,40 @@ type ExitNode struct {
 	Enabled  bool   `json:"enabled"`
 	Priority int    `json:"priority"`
 	Created  string `json:"created"`
+	LastSeen string `json:"last_seen,omitempty"`
+}
+
+// Group is a selector-based policy bucket: domain/wildcard/regex/geosite
+// patterns map to one or more exit nodes. Rules remain explicit; groups are a
+// convenience layer for many domains sharing an exit/policy.
+type Group struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Pattern       string   `json:"pattern,omitempty"`
+	Regex         string   `json:"regex,omitempty"`
+	Geosite       string   `json:"geosite,omitempty"` // comma-separated domain patterns
+	ExitIDs       []string `json:"exit_ids"`
+	L4Protocol    string   `json:"l4_protocol,omitempty"`
+	L4Destination string   `json:"l4_destination,omitempty"`
+	L4Port        int      `json:"l4_port,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Priority      int      `json:"priority"`
+	Created       string   `json:"created"`
+	Note          string   `json:"note,omitempty"`
+}
+
+// ExitAgent is an mTLS client instance that runs SNI/L4 forwarding on an exit
+// host. The panel maps the client certificate SPKI hash to the agent; the
+// agent receives its assigned rules/groups and reports heartbeats.
+type ExitAgent struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	ExitID     string `json:"exit_id"`
+	CertSHA256 string `json:"cert_sha256,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	LastSeen   string `json:"last_seen,omitempty"`
+	Version    string `json:"version,omitempty"`
+	Created    string `json:"created"`
 }
 
 type MFA struct {
@@ -119,6 +154,8 @@ type Data struct {
 	Rules           []Rule         `json:"rules"`
 	Nodes           []Node         `json:"nodes,omitempty"`
 	Exits           []ExitNode     `json:"exits,omitempty"`
+	Groups          []Group        `json:"groups,omitempty"`
+	Agents          []ExitAgent    `json:"agents,omitempty"`
 	DefaultAction   string         `json:"default_action,omitempty"`
 	MFA             map[string]MFA `json:"mfa,omitempty"`
 	Logs            []LogEntry     `json:"logs"`
@@ -132,11 +169,11 @@ type Store struct {
 }
 
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, data: Data{Version: 5, DefaultAction: "allow"}}
+	s := &Store{path: path, data: Data{Version: 7, DefaultAction: "allow"}}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		if len(bytes.TrimSpace(b)) == 0 {
-			s.data = Data{Version: 5, DefaultAction: "allow"}
+			s.data = Data{Version: 7, DefaultAction: "allow"}
 		} else if err := json.Unmarshal(b, &s.data); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
@@ -157,6 +194,12 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if s.data.Exits == nil {
 		s.data.Exits = []ExitNode{}
+	}
+	if s.data.Groups == nil {
+		s.data.Groups = []Group{}
+	}
+	if s.data.Agents == nil {
+		s.data.Agents = []ExitAgent{}
 	}
 	if s.data.DefaultAction != "allow" && s.data.DefaultAction != "block" {
 		s.data.DefaultAction = "allow"
@@ -181,7 +224,7 @@ func OpenStore(path string) (*Store, error) {
 		}
 		s.data.LegacyBlocklist = nil
 	}
-	s.data.Version = 5
+	s.data.Version = 7
 	return s, nil
 }
 
@@ -1102,6 +1145,37 @@ func (s *Store) SetExitEnabled(id string, enabled bool) (ExitNode, error) {
 	return ExitNode{}, fmt.Errorf("exit not found")
 }
 
+func (s *Store) SetExitHeartbeat(id string, lastSeen string) (ExitNode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Exits {
+		if s.data.Exits[i].ID == id {
+			s.data.Exits[i].LastSeen = lastSeen
+			if err := s.lockedSave(); err != nil {
+				return ExitNode{}, err
+			}
+			return s.data.Exits[i], nil
+		}
+	}
+	return ExitNode{}, fmt.Errorf("exit not found")
+}
+
+func (s *Store) exitHealthyLocked(e ExitNode) bool {
+	if !e.Enabled {
+		return false
+	}
+	if e.LastSeen == "" {
+		// Legacy exits have no agent heartbeat; treat the explicit enabled flag
+		// as health until an agent is attached.
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, e.LastSeen)
+	if err != nil {
+		return true
+	}
+	return time.Since(t) <= 90*time.Second
+}
+
 func (s *Store) DeleteExit(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1122,6 +1196,364 @@ func (s *Store) DeleteExit(id string) error {
 	}
 	s.data.Exits = append(s.data.Exits[:idx], s.data.Exits[idx+1:]...)
 	return s.lockedSave()
+}
+
+func (s *Store) GroupsView() []Group {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Group, len(s.data.Groups))
+	copy(out, s.data.Groups)
+	return out
+}
+
+func (s *Store) GroupByID(id string) (Group, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, g := range s.data.Groups {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return Group{}, false
+}
+
+func (s *Store) validateGroup(g Group) error {
+	if strings.TrimSpace(g.Name) == "" || len(g.Name) > 120 {
+		return fmt.Errorf("group name is required (max 120)")
+	}
+	if strings.TrimSpace(g.Pattern) == "" && strings.TrimSpace(g.Regex) == "" && strings.TrimSpace(g.Geosite) == "" {
+		return fmt.Errorf("group needs pattern, regex, or geosite")
+	}
+	if g.Pattern != "" {
+		if _, err := normalizePattern(g.Pattern); err != nil {
+			return fmt.Errorf("pattern: %w", err)
+		}
+	}
+	if g.Regex != "" {
+		if _, err := regexp.Compile(g.Regex); err != nil {
+			return fmt.Errorf("invalid regex: %w", err)
+		}
+	}
+	for _, p := range strings.Split(g.Geosite, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, err := normalizePattern(p); err != nil {
+			return fmt.Errorf("geosite pattern %q: %w", p, err)
+		}
+	}
+	if len(g.ExitIDs) == 0 {
+		return fmt.Errorf("group needs at least one exit")
+	}
+	seen := map[string]bool{}
+	for _, id := range g.ExitIDs {
+		if _, ok := s.ExitByID(id); !ok {
+			return fmt.Errorf("exit node %q not found", id)
+		}
+		if !s.exitEnabledLocked(id) {
+			return fmt.Errorf("exit node %q is disabled", id)
+		}
+		if seen[id] {
+			return fmt.Errorf("duplicate exit %q", id)
+		}
+		seen[id] = true
+	}
+	if g.L4Protocol != "" || g.L4Destination != "" || g.L4Port != 0 {
+		if g.L4Protocol != "tcp" && g.L4Protocol != "udp" {
+			return fmt.Errorf("l4_protocol must be tcp or udp")
+		}
+		if _, _, err := net.SplitHostPort(g.L4Destination); err != nil {
+			return fmt.Errorf("l4_destination must be host:port")
+		}
+		if g.L4Port < 1 || g.L4Port > 65535 {
+			return fmt.Errorf("l4_port must be 1-65535")
+		}
+	}
+	if g.Priority < 0 || g.Priority > 1000 {
+		return fmt.Errorf("priority must be 0-1000")
+	}
+	return nil
+}
+
+func (s *Store) AddGroup(name, pattern, regex, geosite string, exitIDs []string, l4Protocol, l4Destination string, l4Port, priority int, note string) (Group, error) {
+	g := Group{
+		ID: randomID(16), Name: strings.TrimSpace(name), Pattern: strings.TrimSpace(pattern),
+		Regex: strings.TrimSpace(regex), Geosite: strings.TrimSpace(geosite), ExitIDs: append([]string(nil), exitIDs...),
+		L4Protocol: strings.ToLower(l4Protocol), L4Destination: strings.TrimSpace(l4Destination), L4Port: l4Port,
+		Enabled: true, Priority: priority, Created: time.Now().UTC().Format(time.RFC3339), Note: note,
+	}
+	if err := s.validateGroup(g); err != nil {
+		return Group{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.data.Groups {
+		if x.Name == g.Name {
+			return Group{}, fmt.Errorf("group name already exists")
+		}
+	}
+	s.data.Groups = append(s.data.Groups, g)
+	if err := s.lockedSave(); err != nil {
+		return Group{}, err
+	}
+	return g, nil
+}
+
+func (s *Store) UpdateGroup(id, name, pattern, regex, geosite string, exitIDs []string, l4Protocol, l4Destination string, l4Port, priority int, enabled bool, note string) (Group, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.data.Groups {
+		if s.data.Groups[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Group{}, fmt.Errorf("group not found")
+	}
+	g := s.data.Groups[idx]
+	g.Name = strings.TrimSpace(name)
+	g.Pattern = strings.TrimSpace(pattern)
+	g.Regex = strings.TrimSpace(regex)
+	g.Geosite = strings.TrimSpace(geosite)
+	g.ExitIDs = append([]string(nil), exitIDs...)
+	g.L4Protocol = strings.ToLower(l4Protocol)
+	g.L4Destination = strings.TrimSpace(l4Destination)
+	g.L4Port = l4Port
+	g.Enabled = enabled
+	g.Priority = priority
+	g.Note = note
+	if err := s.validateGroup(g); err != nil {
+		return Group{}, err
+	}
+	s.data.Groups[idx] = g
+	if err := s.lockedSave(); err != nil {
+		return Group{}, err
+	}
+	return g, nil
+}
+
+func (s *Store) DeleteGroup(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, g := range s.data.Groups {
+		if g.ID == id {
+			s.data.Groups = append(s.data.Groups[:i], s.data.Groups[i+1:]...)
+			return s.lockedSave()
+		}
+	}
+	return fmt.Errorf("group not found")
+}
+
+func (s *Store) AgentsView() []ExitAgent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ExitAgent, len(s.data.Agents))
+	copy(out, s.data.Agents)
+	return out
+}
+
+func (s *Store) AgentByID(id string) (ExitAgent, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, a := range s.data.Agents {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return ExitAgent{}, false
+}
+
+func (s *Store) AgentByCertSHA(sha string) (ExitAgent, bool) {
+	sha = normalizeCertSHA256(sha)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, a := range s.data.Agents {
+		if a.CertSHA256 != "" && a.CertSHA256 == sha && a.Enabled {
+			return a, true
+		}
+	}
+	return ExitAgent{}, false
+}
+
+func (s *Store) AddExitAgent(name, exitID string) (ExitAgent, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 120 {
+		return ExitAgent{}, fmt.Errorf("agent name is required (max 120)")
+	}
+	if _, ok := s.ExitByID(exitID); !ok {
+		return ExitAgent{}, fmt.Errorf("exit not found")
+	}
+	a := ExitAgent{ID: randomID(16), Name: name, ExitID: exitID, Enabled: true, Created: time.Now().UTC().Format(time.RFC3339)}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.data.Agents {
+		if x.ExitID == exitID && x.Enabled {
+			return ExitAgent{}, fmt.Errorf("exit already has an enabled agent")
+		}
+	}
+	s.data.Agents = append(s.data.Agents, a)
+	if err := s.lockedSave(); err != nil {
+		return ExitAgent{}, err
+	}
+	return a, nil
+}
+
+func (s *Store) SetAgentCert(id, sha string) (ExitAgent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Agents {
+		if s.data.Agents[i].ID == id {
+			s.data.Agents[i].CertSHA256 = normalizeCertSHA256(sha)
+			if err := s.lockedSave(); err != nil {
+				return ExitAgent{}, err
+			}
+			return s.data.Agents[i], nil
+		}
+	}
+	return ExitAgent{}, fmt.Errorf("agent not found")
+}
+
+func (s *Store) TouchAgent(id, version string) (ExitAgent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i := range s.data.Agents {
+		if s.data.Agents[i].ID == id {
+			s.data.Agents[i].LastSeen = now
+			if version != "" {
+				s.data.Agents[i].Version = version
+			}
+			if err := s.lockedSave(); err != nil {
+				return ExitAgent{}, err
+			}
+			return s.data.Agents[i], nil
+		}
+	}
+	return ExitAgent{}, fmt.Errorf("agent not found")
+}
+
+func (s *Store) SetAgentEnabled(id string, enabled bool) (ExitAgent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Agents {
+		if s.data.Agents[i].ID == id {
+			s.data.Agents[i].Enabled = enabled
+			if err := s.lockedSave(); err != nil {
+				return ExitAgent{}, err
+			}
+			return s.data.Agents[i], nil
+		}
+	}
+	return ExitAgent{}, fmt.Errorf("agent not found")
+}
+
+func (s *Store) DeleteAgent(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, a := range s.data.Agents {
+		if a.ID == id {
+			s.data.Agents = append(s.data.Agents[:i], s.data.Agents[i+1:]...)
+			return s.lockedSave()
+		}
+	}
+	return fmt.Errorf("agent not found")
+}
+
+func (s *Store) SetGroupEnabled(id string, enabled bool) (Group, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Groups {
+		if s.data.Groups[i].ID == id {
+			s.data.Groups[i].Enabled = enabled
+			if err := s.lockedSave(); err != nil {
+				return Group{}, err
+			}
+			return s.data.Groups[i], nil
+		}
+	}
+	return Group{}, fmt.Errorf("group not found")
+}
+
+func groupMatches(g Group, domain string) bool {
+	d := strings.ToLower(strings.TrimSuffix(domain, "."))
+	if g.Pattern != "" && patternMatches(g.Pattern, d) {
+		return true
+	}
+	if g.Regex != "" {
+		if ok, err := regexp.MatchString(g.Regex, d); err == nil && ok {
+			return true
+		}
+	}
+	for _, p := range strings.Split(g.Geosite, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" && patternMatches(p, d) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) evaluateGroup(domain string) (string, string, string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	best := -1
+	var bestGroup Group
+	for _, g := range s.data.Groups {
+		if !g.Enabled || !groupMatches(g, domain) {
+			continue
+		}
+		if best < 0 || g.Priority < bestGroup.Priority ||
+			(g.Priority == bestGroup.Priority && g.Created < bestGroup.Created) {
+			best = g.Priority
+			bestGroup = g
+		}
+	}
+	if best < 0 {
+		return "", "", "", false
+	}
+	var exit ExitNode
+	for _, id := range bestGroup.ExitIDs {
+		if e, ok := s.ExitByID(id); ok && s.exitHealthyLocked(e) {
+			exit = e
+			break
+		}
+	}
+	if exit.ID == "" {
+		// A matching group with no healthy exit must fail closed rather than
+		// allow direct resolution through the default policy.
+		return "block", "group:" + bestGroup.ID, bestGroup.Name, true
+	}
+	action := "exit"
+	if bestGroup.L4Protocol != "" {
+		action = "l4"
+	}
+	return action, "group:" + bestGroup.ID, bestGroup.Name, true
+}
+
+// GroupSelectedExit returns the healthy exit chosen for a domain by the
+// highest-priority matching group (or false if no group selects an exit).
+func (s *Store) GroupSelectedExit(domain string) (ExitNode, bool) {
+	action, ruleID, _, ok := s.evaluateGroup(domain)
+	if !ok || (action != "exit" && action != "l4") {
+		return ExitNode{}, false
+	}
+	id := strings.TrimPrefix(ruleID, "group:")
+	if id == ruleID {
+		return ExitNode{}, false
+	}
+	for _, g := range s.data.Groups {
+		if g.ID == id && g.Enabled {
+			for _, eid := range g.ExitIDs {
+				if e, ok := s.ExitByID(eid); ok && s.exitHealthyLocked(e) {
+					return e, true
+				}
+			}
+		}
+	}
+	return ExitNode{}, false
 }
 
 func (s *Store) HasExitRule(domain string) bool {
@@ -1211,6 +1643,9 @@ func (s *Store) Evaluate(domain, deviceID string) (string, string, string) {
 		if r, ok := best[tier]; ok {
 			return r.Action, r.ID, r.Pattern
 		}
+	}
+	if action, ruleID, rulePattern, ok := s.evaluateGroup(domain); ok {
+		return action, ruleID, rulePattern
 	}
 	if s.data.DefaultAction == "block" {
 		return "block", "default", ""

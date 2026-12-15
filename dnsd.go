@@ -158,7 +158,14 @@ func (s *DohServer) answerWithRemote(msg *dns.Msg, device Device, remoteIP strin
 	if action == "block" {
 		resp = blockedResponse(msg)
 	} else if action == "exit" {
-		if resp, upstream, err = s.resolveExit(msg, ruleID); err != nil {
+		exit, ok := s.exitForRule(domain, ruleID)
+		if !ok {
+			resp = new(dns.Msg)
+			resp.SetRcode(msg, dns.RcodeServerFailure)
+			resp.RecursionAvailable = true
+			action = "error"
+		}
+		if resp, upstream, err = s.resolveExit(msg, exit); err != nil {
 			log.Printf("exit node failed (%s): %v; returning SERVFAIL", ruleID, err)
 			resp = new(dns.Msg)
 			resp.SetRcode(msg, dns.RcodeServerFailure)
@@ -166,7 +173,14 @@ func (s *DohServer) answerWithRemote(msg *dns.Msg, device Device, remoteIP strin
 			action = "error"
 		}
 	} else if action == "l4" {
-		if resp, upstream, err = s.resolveExit(msg, ruleID); err != nil {
+		exit, ok := s.exitForRule(domain, ruleID)
+		if !ok {
+			resp = new(dns.Msg)
+			resp.SetRcode(msg, dns.RcodeServerFailure)
+			resp.RecursionAvailable = true
+			action = "error"
+		}
+		if resp, upstream, err = s.resolveExit(msg, exit); err != nil {
 			log.Printf("l4 exit failed (%s): %v; returning SERVFAIL", ruleID, err)
 			resp = new(dns.Msg)
 			resp.SetRcode(msg, dns.RcodeServerFailure)
@@ -216,14 +230,21 @@ func blockedResponse(req *dns.Msg) *dns.Msg {
 	return m
 }
 
-func (s *DohServer) resolveExit(msg *dns.Msg, ruleID string) (*dns.Msg, string, error) {
+func (s *DohServer) exitForRule(domain, ruleID string) (ExitNode, bool) {
+	if strings.HasPrefix(ruleID, "group:") {
+		return s.store.GroupSelectedExit(domain)
+	}
 	rule, ok := s.store.RuleByID(ruleID)
 	if !ok || rule.ExitNodeID == "" {
-		return nil, "", fmt.Errorf("exit rule has no exit node")
+		return ExitNode{}, false
 	}
 	exit, ok := s.store.ExitByID(rule.ExitNodeID)
-	if !ok || !exit.Enabled {
-		return nil, "", fmt.Errorf("exit node %s is unavailable", rule.ExitNodeID)
+	return exit, ok
+}
+
+func (s *DohServer) resolveExit(msg *dns.Msg, exit ExitNode) (*dns.Msg, string, error) {
+	if !exit.Enabled {
+		return nil, "", fmt.Errorf("exit node %s is unavailable", exit.ID)
 	}
 	ip := net.ParseIP(exit.Address)
 	if ip == nil {

@@ -11,8 +11,12 @@ import (
 // L4Relay listens on each enabled L4 rule's L4Port and relays TCP/UDP to the
 // rule destination. DNS returns the exit IP, so clients use exitIP:l4_port.
 // One rule owns one (protocol, port); do not share a port between L4 rules.
+type RuleLister interface {
+	L4RulesView() []Rule
+}
+
 type L4Relay struct {
-	store *Store
+	source RuleLister
 
 	mu       sync.Mutex
 	tcp      map[string]net.Listener
@@ -26,9 +30,9 @@ type udpFlow struct {
 	client *net.UDPAddr
 }
 
-func NewL4Relay(store *Store) *L4Relay {
+func NewL4Relay(source RuleLister) *L4Relay {
 	return &L4Relay{
-		store:    store,
+		source:   source,
 		tcp:      map[string]net.Listener{},
 		udp:      map[string]*net.UDPConn{},
 		udpFlows: map[string]map[string]*udpFlow{},
@@ -45,7 +49,7 @@ func (r *L4Relay) Reconcile() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	rules := r.store.L4RulesView()
+	rules := r.source.L4RulesView()
 	desired := map[string]Rule{}
 	for _, rule := range rules {
 		if !rule.Enabled || rule.ExitNodeID == "" || rule.L4Port == 0 {
@@ -69,7 +73,6 @@ func (r *L4Relay) Reconcile() {
 		if _, ok := desired[key]; !ok {
 			_ = conn.Close()
 			delete(r.udp, key)
-			delete(r.udpFlows, key)
 		}
 	}
 

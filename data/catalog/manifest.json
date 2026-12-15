@@ -1,0 +1,12 @@
+{
+  "name": "device-dns catalog",
+  "format": "tsv",
+  "columns": ["domain", "action", "note"],
+  "entries": 0,
+  "source": "",
+  "version": "",
+  "license": "",
+  "updated_at": "",
+  "status": "awaiting-source",
+  "note": "The 171+ Swiss list is intentionally not fabricated. Supply source, version, license/terms, then convert/import this TSV."
+}

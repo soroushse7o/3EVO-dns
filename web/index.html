@@ -90,6 +90,19 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>Exit agents</h2>
+          <span class="muted">mTLS agents run SNI/L4 on their own exit host. Issue a certificate, then run the agent binary with it.</span>
+        </div>
+        <form id="agent-form" class="inline-form">
+          <input id="agent-name" placeholder="Agent name (e.g. Germany edge)" required>
+          <select id="agent-exit"><option value="">Exit</option></select>
+          <button type="submit">Add agent</button>
+        </form>
+        <div id="agents" class="stack"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>Default policy</h2>
           <span id="policy-state" class="muted"></span>
         </div>
@@ -107,7 +120,22 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>Rules</h2>      <section class="card">
+          <h2>Groups</h2>
+          <span class="muted">Domain/wildcard/regex/geosite patterns map to exits. Explicit rules still win over groups.</span>
+        </div>
+        <form id="group-form" class="grid-form">
+          <input id="group-name" placeholder="Group name (e.g. Swiss games)" required>
+          <input id="group-pattern" placeholder="domain or wildcard (e.g. *.example.com)">
+          <input id="group-regex" placeholder="regex (optional)">
+          <input id="group-geosite" placeholder="geosite/domains, comma-separated (optional)">
+          <select id="group-exits" multiple size="4" aria-label="Group exits"></select>
+          <input id="group-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
+          <button type="submit">Add group</button>
+        </form>
+        <div id="groups" class="stack"></div>
+      </section>
+
+      <section class="card">
         <div class="card-head">
           <h2>Rules</h2>
           <span class="muted">Precedence: device block &gt; device allow &gt; global block &gt; global allow &gt; default allow.</span>
@@ -125,6 +153,7 @@
             <option value="allow">Allow</option>
             <option value="proxy">Proxy</option>
             <option value="exit">Exit (SmartDNS)</option>
+            <option value="l4">L4 relay</option>
           </select>
           <select id="rule-node" disabled>
             <option value="">No node</option>
@@ -236,7 +265,7 @@
 
   <div id="cert-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card wide">
-      <h2>Device certificate (DoT/DoQ)</h2>
+      <h2 id="cert-title">Device certificate (DoT/DoQ)</h2>
       <p class="muted">The private key is shown once. Import both the certificate and key into your DoT/DoQ client, and keep the key safe.</p>
       <label>Certificate + private key
         <textarea id="cert-pre" rows="18" spellcheck="false"></textarea>

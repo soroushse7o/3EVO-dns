@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image/png"
@@ -449,6 +451,36 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request, u User) {
 	writeJSON(w, http.StatusOK, map[string]any{"username": u.Username, "role": u.Role})
 }
 
+func (a *API) handleV2Summary(w http.ResponseWriter, r *http.Request, _ User) {
+	devices := a.store.DevicesView()
+	rules := a.store.RulesView()
+	users := a.store.UsersView()
+	groups := a.store.GroupsView()
+	var queries, blocked int64
+	for _, d := range devices {
+		queries += d.Queries
+		blocked += d.Blocked
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"api_version": 2,
+		"version":     4,
+		"devices":     len(devices),
+		"rules":       len(rules),
+		"groups":      len(groups),
+		"users":       len(users),
+		"queries":     queries,
+		"blocked":     blocked,
+	})
+}
+
+func (a *API) handleVersion(w http.ResponseWriter, r *http.Request, _ User) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":      appVersion,
+		"data_version": a.store.data.Version,
+		"api_version":  2,
+	})
+}
+
 func (a *API) handleSummary(w http.ResponseWriter, r *http.Request, _ User) {
 	devices := a.store.DevicesView()
 	rules := a.store.RulesView()
@@ -459,7 +491,7 @@ func (a *API) handleSummary(w http.ResponseWriter, r *http.Request, _ User) {
 		blocked += d.Blocked
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version": 3,
+		"version": 4,
 		"devices": len(devices),
 		"rules":   len(rules),
 		"users":   len(users),
@@ -757,6 +789,35 @@ func (a *API) exitView(n ExitNode) exitNodeView {
 	return v
 }
 
+type groupView struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Pattern       string   `json:"pattern,omitempty"`
+	Regex         string   `json:"regex,omitempty"`
+	Geosite       string   `json:"geosite,omitempty"`
+	ExitIDs       []string `json:"exit_ids"`
+	ExitNames     []string `json:"exit_names"`
+	L4Protocol    string   `json:"l4_protocol,omitempty"`
+	L4Destination string   `json:"l4_destination,omitempty"`
+	L4Port        int      `json:"l4_port,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Priority      int      `json:"priority"`
+	Created       string   `json:"created"`
+	Note          string   `json:"note,omitempty"`
+}
+
+func (a *API) groupView(g Group) groupView {
+	v := groupView{ID: g.ID, Name: g.Name, Pattern: g.Pattern, Regex: g.Regex, Geosite: g.Geosite,
+		ExitIDs: append([]string(nil), g.ExitIDs...), L4Protocol: g.L4Protocol, L4Destination: g.L4Destination,
+		L4Port: g.L4Port, Enabled: g.Enabled, Priority: g.Priority, Created: g.Created, Note: g.Note}
+	for _, id := range g.ExitIDs {
+		if e, ok := a.store.ExitByID(id); ok {
+			v.ExitNames = append(v.ExitNames, e.Name)
+		}
+	}
+	return v
+}
+
 type settingsView struct {
 	DefaultAction string `json:"default_action"`
 }
@@ -782,6 +843,279 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request, u Use
 		return
 	}
 	writeJSON(w, http.StatusOK, settingsView{DefaultAction: a.store.GetDefaultAction()})
+}
+
+type groupInput struct {
+	Name          string   `json:"name"`
+	Pattern       string   `json:"pattern,omitempty"`
+	Regex         string   `json:"regex,omitempty"`
+	Geosite       string   `json:"geosite,omitempty"`
+	ExitIDs       []string `json:"exit_ids"`
+	L4Protocol    string   `json:"l4_protocol,omitempty"`
+	L4Destination string   `json:"l4_destination,omitempty"`
+	L4Port        int      `json:"l4_port,omitempty"`
+	Priority      int      `json:"priority"`
+	Enabled       bool     `json:"enabled"`
+	Note          string   `json:"note,omitempty"`
+}
+
+func (a *API) handleListGroups(w http.ResponseWriter, r *http.Request, _ User) {
+	groups := a.store.GroupsView()
+	out := make([]groupView, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, a.groupView(g))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *API) handleGetGroup(w http.ResponseWriter, r *http.Request, _ User) {
+	g, ok := a.store.GroupByID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "group not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.groupView(g))
+}
+
+func (a *API) handleCreateGroup(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in groupInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	g, err := a.store.AddGroup(in.Name, in.Pattern, in.Regex, in.Geosite, in.ExitIDs, in.L4Protocol, in.L4Destination, in.L4Port, in.Priority, in.Note)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.groupView(g))
+}
+
+func (a *API) handleUpdateGroup(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in groupInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	g, err := a.store.UpdateGroup(r.PathValue("id"), in.Name, in.Pattern, in.Regex, in.Geosite, in.ExitIDs, in.L4Protocol, in.L4Destination, in.L4Port, in.Priority, in.Enabled, in.Note)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.groupView(g))
+}
+
+func (a *API) handleDeleteGroup(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if err := a.store.DeleteGroup(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type agentView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ExitID   string `json:"exit_id"`
+	ExitName string `json:"exit_name"`
+	Enabled  bool   `json:"enabled"`
+	LastSeen string `json:"last_seen,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Created  string `json:"created"`
+}
+
+func (a *API) agentView(az ExitAgent) agentView {
+	v := agentView{ID: az.ID, Name: az.Name, ExitID: az.ExitID, Enabled: az.Enabled, LastSeen: az.LastSeen, Version: az.Version, Created: az.Created}
+	if e, ok := a.store.ExitByID(az.ExitID); ok {
+		v.ExitName = e.Name
+	}
+	return v
+}
+
+type agentInput struct {
+	Name   string `json:"name"`
+	ExitID string `json:"exit_id"`
+}
+
+func (a *API) handleListAgents(w http.ResponseWriter, r *http.Request, _ User) {
+	agents := a.store.AgentsView()
+	out := make([]agentView, 0, len(agents))
+	for _, az := range agents {
+		out = append(out, a.agentView(az))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *API) handleGetAgent(w http.ResponseWriter, r *http.Request, _ User) {
+	az, ok := a.store.AgentByID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "agent not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.agentView(az))
+}
+
+func (a *API) handleCreateAgent(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in agentInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	az, err := a.store.AddExitAgent(in.Name, in.ExitID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.agentView(az))
+}
+
+func (a *API) handleToggleAgent(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil || in.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	az, err := a.store.SetAgentEnabled(r.PathValue("id"), *in.Enabled)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.agentView(az))
+}
+
+func (a *API) handleDeleteAgent(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if err := a.store.DeleteAgent(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *API) handleIssueAgentCertificate(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if a.ca == nil {
+		writeErr(w, http.StatusServiceUnavailable, "CA is not configured")
+		return
+	}
+	az, ok := a.store.AgentByID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "agent not found")
+		return
+	}
+	certPEM, keyPEM, sha, notAfter, err := a.ca.IssueClientCert("agent:" + az.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not issue agent certificate")
+		return
+	}
+	if _, err := a.store.SetAgentCert(az.ID, sha); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save agent certificate")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agent_id": az.ID, "cert_pem": string(certPEM), "key_pem": string(keyPEM),
+		"sha256": sha, "not_after": notAfter.UTC().Format(time.RFC3339),
+		"note": "The private key is shown once. Use it with the exit agent mTLS client.",
+	})
+}
+
+func clientCertSHA(r *http.Request) string {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(r.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
+
+type agentConfig struct {
+	Exit   ExitNode `json:"exit"`
+	Rules  []Rule   `json:"rules"`
+	Groups []Group  `json:"groups"`
+}
+
+func (a *API) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
+	az, ok := a.store.AgentByCertSHA(clientCertSHA(r))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "agent certificate required")
+		return
+	}
+	exit, ok := a.store.ExitByID(az.ExitID)
+	if !ok || !exit.Enabled {
+		writeErr(w, http.StatusForbidden, "exit is disabled")
+		return
+	}
+	rules := a.store.RulesView()
+	groups := a.store.GroupsView()
+	outRules := make([]Rule, 0, len(rules))
+	outGroups := make([]Group, 0, len(groups))
+	for _, rule := range rules {
+		if rule.Enabled && rule.ExitNodeID == az.ExitID && (rule.Action == "exit" || rule.Action == "l4") {
+			outRules = append(outRules, rule)
+		}
+	}
+	for _, g := range groups {
+		if !g.Enabled {
+			continue
+		}
+		found := false
+		for _, id := range g.ExitIDs {
+			if id == az.ExitID {
+				found = true
+				break
+			}
+		}
+		if found {
+			outGroups = append(outGroups, g)
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = a.store.SetExitHeartbeat(az.ExitID, now)
+	_, _ = a.store.TouchAgent(az.ID, "")
+	writeJSON(w, http.StatusOK, agentConfig{Exit: exit, Rules: outRules, Groups: outGroups})
+}
+
+func (a *API) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
+	az, ok := a.store.AgentByCertSHA(clientCertSHA(r))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "agent certificate required")
+		return
+	}
+	var in struct {
+		Version string `json:"version"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in)
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = a.store.SetExitHeartbeat(az.ExitID, now)
+	_, _ = a.store.TouchAgent(az.ID, in.Version)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (a *API) handleListExits(w http.ResponseWriter, r *http.Request, _ User) {
@@ -1080,6 +1414,7 @@ func (a *API) routes() http.Handler {
 	mux.HandleFunc("POST /api/login", a.handleLogin)
 	mux.HandleFunc("POST /api/logout", a.handleLogout)
 	mux.Handle("GET /api/health", http.HandlerFunc(a.handleHealth))
+	mux.Handle("GET /api/version", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleVersion))
 
 	mux.Handle("GET /api/me", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleMe))
 	mux.Handle("GET /api/summary", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleSummary))
@@ -1108,6 +1443,30 @@ func (a *API) routes() http.Handler {
 	mux.Handle("POST /api/exits", a.require(RoleOperator, RoleAdmin)(a.handleCreateExit))
 	mux.Handle("PATCH /api/exits/{id}", a.require(RoleOperator, RoleAdmin)(a.handleToggleExit))
 	mux.Handle("DELETE /api/exits/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteExit))
+	mux.Handle("GET /api/groups", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListGroups))
+	mux.Handle("POST /api/groups", a.require(RoleOperator, RoleAdmin)(a.handleCreateGroup))
+	mux.Handle("PATCH /api/groups/{id}", a.require(RoleOperator, RoleAdmin)(a.handleUpdateGroup))
+	mux.Handle("DELETE /api/groups/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteGroup))
+	mux.Handle("GET /api/groups/{id}", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetGroup))
+	mux.Handle("GET /api/v2/groups", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListGroups))
+	mux.Handle("GET /api/v2/groups/{id}", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetGroup))
+	mux.Handle("POST /api/v2/groups", a.require(RoleOperator, RoleAdmin)(a.handleCreateGroup))
+	mux.Handle("PATCH /api/v2/groups/{id}", a.require(RoleOperator, RoleAdmin)(a.handleUpdateGroup))
+	mux.Handle("DELETE /api/v2/groups/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteGroup))
+	mux.Handle("GET /api/v2/exits", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListExits))
+	mux.Handle("GET /api/v2/rules", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListRules))
+	mux.Handle("GET /api/v2/devices", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListDevices))
+	mux.Handle("GET /api/v2/summary", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleV2Summary))
+
+	mux.Handle("GET /api/agents", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListAgents))
+	mux.Handle("POST /api/agents", a.require(RoleOperator, RoleAdmin)(a.handleCreateAgent))
+	mux.Handle("GET /api/agents/{id}", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetAgent))
+	mux.Handle("PATCH /api/agents/{id}", a.require(RoleOperator, RoleAdmin)(a.handleToggleAgent))
+	mux.Handle("DELETE /api/agents/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteAgent))
+	mux.Handle("POST /api/agents/{id}/certificate", a.require(RoleAdmin)(a.handleIssueAgentCertificate))
+	mux.Handle("GET /api/v2/agents", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListAgents))
+	mux.Handle("GET /api/v2/version", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleVersion))
+
 	mux.Handle("GET /api/settings", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleGetSettings))
 	mux.Handle("PATCH /api/settings", a.require(RoleOperator, RoleAdmin)(a.handleUpdateSettings))
 	mux.Handle("GET /api/users", a.require(RoleAdmin)(a.handleListUsers))

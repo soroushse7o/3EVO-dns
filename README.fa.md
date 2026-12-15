@@ -21,6 +21,21 @@
 - `/api/health` بدون احراز برای liveness، بدون داده‌ی حساس.
 - سرورهای امنیتی HTTP (CSP، nosniff، deny frame، referrer policy) و `no-store` برای API/DoH.
 
+### agent خروج، mTLS، failover و L4 روی agent
+
+- **کنترل agent:** `ExitAgent` نام/exit و SPKI گواهی کلاینت را نگه می‌دارد. `POST /api/agents` agent را می‌سازد و `POST /api/agents/{id}/certificate` گواهی/کلید یک‌بارمصرف از CA محلی می‌دهد. پنل روی `-exit-agent-listen` (پیش‌فرض `127.0.0.1:9090`) با تأیید گواهی کلاینت mTLS LISTEN می‌کند؛ `/api/agent/config` و `/api/agent/heartbeat` فقط با آن گواهی کار می‌کنند. فرآیند agent با `-exit-agent-panel`، `-exit-agent-cert`، `-exit-agent-key`، `-exit-agent-proxy-listen` و `-exit-agent-dest-port` قوانین/گروه‌ها را می‌گیرد، SNI و L4 TCP/UDP را اجرا می‌کند و هر ۱۵ ثانیه heartbeat می‌فرستد.
+- **Failover:** exitها `last_seen` دارند؛ ارزیابی گروه اولین exit فعال و سالم را بر اساس ترتیب گروه انتخاب می‌کند. heartbeat قدیمی‌تر از ۹۰ ثانیه یا exit غیرفعال نادیده گرفته می‌شود؛ اگر گروه هم‌پوشانی داشته ولی exit سالم نباشد، DNS NXDOMAIN می‌دهد نه allow مستقیم. تست دستی: دو exit/agent، DNS انتخاب A، توقف A، بعد از timeout انتخاب B و سرویس SNI توسط B.
+- **L4 روی agent:** پیکربندی agent قوانین صریح `exit`/`l4` و گروه‌ها را می‌گیرد؛ SNI و listenerهای L4 TCP/UDP (شامل synthetic برای گروه‌ها) را شروع می‌کند. تست دستی: SNI TLS، TCP L4 HTTP 200، پاسخ UDP echo و failover SNI. بازی واقعی/lobby/ping هنوز باید با کلاینت بازی شما سنجیده شود.
+- **کلاینت/پورتال:** کارت دستگاه/token برای PC/گوشی؛ plain DNS از allowlist IP مبدأ و لاگ `plain <ip>` استفاده می‌کند. token برای plain DNS در فرمت DNS وجود ندارد؛ عملی‌ترین binding IP مبدأ است (یا token DoH/agent برای کلاینت‌هایی که می‌توانند استفاده کنند). ثبت IP خودکار/پورتال همچنان سطح محصولی است.
+- **پنل/API v2/کاتالوگ/ACME/به‌روزرسانی:** گروه/agent/پolicy/لاگ/تنظیمات در پنل؛ `/api/v2/*` و `/api/version`؛ `install.sh --rollback` از `devdns.prev` بازگردانی می‌کند و هر نصب نسخه‌ی قبلی را نگه می‌دارد. ACME certmagic با DNS-01/HTTP-01 و تمدید پس‌زمینه دارد؛ hot-reload TLS cache certmagic است، ولی renew واقعی در این محیط با staging تست نشده. `data/catalog/README.md` قالب کاتالوگ را تعریف می‌کند؛ فهرست ۱۷۱+ سویس جعل نشده و منبع/نسخه/لایسنس لازم است.
+
+### گروه‌ها، API v2 و پنل
+
+- **گروه‌ها:** selectorها می‌توانند `pattern` (دامنه/wildcard)، `regex` یا `geosite` (الگوی دامنه با کاما) باشند؛ هر گروه یک لیست مرتب exit دارد و اولین exit فعال انتخاب می‌شود. گروه‌ها بعد از قوانین صریح و پیش از policy پیش‌فرض بررسی می‌شوند؛ قوانین صریح برنده‌اند. گروه‌ها می‌توانند L4 هم داشته باشند. مدیریت با `/api/groups` یا `/api/v2/groups` و کارت Groups در پنل.
+- **API v2:** `/api/v2/groups`، `/api/v2/exits`، `/api/v2/rules`، `/api/v2/devices` و `/api/v2/summary` داده‌های همان API را با `api_version: 2` می‌دهند؛ مسیرهای v1 همچنان موجودند.
+- **مigration:** `Data.Version` به ۶ رفت و `Groups` persisted است؛ داده‌های قدیمی با گروه خالی لود می‌شوند. افزودن گروه، رفتار قوانین فعلی را عوض نمی‌کند.
+- **کاتالوگ:** `data/catalog/README.md` قالب/الزامات کاتالوگ را تعریف می‌کند. فهرست ۱۷۱+ سویس ساخته/جعل نشده؛ منبع، نسخه و لایسنس آن باید داده شود و قالب آماده‌ی ingestion است.
+
 ### پیش‌فرض، L4 و DNS ساده
 
 - **پیش‌فرض/وایت‌لیست:** `DefaultAction` ذخیره می‌شود (`allow` یا `block`; پیش‌فرض allow). با `PATCH /api/settings` مقدار `block` تنظیم می‌شود؛ در آن حالت فقط قوانین صریح `allow`/`proxy`/`exit`/`l4` resolve می‌شوند و بقیه NXDOMAIN. پنل > Default policy هم دسترسی دارد.

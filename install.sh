@@ -37,6 +37,7 @@ Usage: sudo ./install.sh [options]
 Install/restart device-dns as a systemd service.
 
 Options:
+  --rollback      Restore the previous binary and restart
   --uninstall      Stop/disable the service and remove unit/binary
   --purge          With --uninstall, also remove /var/lib/devdns and /etc/devdns
   -h, --help       Show this help
@@ -56,6 +57,7 @@ EOF
 
 for arg in "$@"; do
   case "$arg" in
+    --rollback) MODE="rollback" ;;
     --uninstall) MODE="uninstall" ;;
     --purge) PURGE=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -66,6 +68,18 @@ done
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run as root: sudo $0 $*" >&2
   exit 1
+fi
+
+if [ "$MODE" = "rollback" ]; then
+  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+  if [ ! -x "$INSTALL_DIR/devdns.prev" ]; then
+    echo "No $INSTALL_DIR/devdns.prev found; nothing to roll back." >&2
+    exit 1
+  fi
+  install -m 0755 "$INSTALL_DIR/devdns.prev" "$INSTALL_DIR/devdns"
+  systemctl start "$SERVICE_NAME"
+  echo "Rolled back to $INSTALL_DIR/devdns.prev"
+  exit 0
 fi
 
 if [ "$MODE" = "uninstall" ]; then
@@ -107,6 +121,9 @@ case "$ARCH" in
   arm64|aarch64) DIST_BIN="$SCRIPT_DIR/dist/devdns-linux-arm64" ;;
   *) echo "Unsupported architecture: $ARCH (use amd64/arm64 builds)" >&2; exit 1 ;;
 esac
+if [ -x "$BINARY" ]; then
+  cp -p "$BINARY" "$BINARY.prev"
+fi
 if command -v go >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/go.mod" ]; then
   echo "Building device-dns..."
   (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$INSTALL_DIR/.devdns.new" .)
