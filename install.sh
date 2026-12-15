@@ -16,6 +16,12 @@ if [ -z "${LISTEN:-}" ] && [ -f "$ENV_FILE" ]; then
 fi
 LISTEN="${LISTEN:-127.0.0.1:8080}"
 UPSTREAM="${UPSTREAM:-1.1.1.1:53,8.8.8.8:53}"
+DOT_LISTEN="${DOT_LISTEN:-}"
+DOQ_LISTEN="${DOQ_LISTEN:-}"
+ACME_DOMAIN="${ACME_DOMAIN:-}"
+ACME_EMAIL="${ACME_EMAIL:-}"
+ACME_HTTP_LISTEN="${ACME_HTTP_LISTEN:-:80}"
+ACME_TLS_LISTEN="${ACME_TLS_LISTEN:-:443}"
 
 usage() {
   cat <<EOF
@@ -31,6 +37,12 @@ Options:
 Environment:
   LISTEN           Listen address (default: 127.0.0.1:8080)
   UPSTREAM         Comma-separated upstreams (default: 1.1.1.1:53,8.8.8.8:53)
+  DOT_LISTEN       Optional DoT TCP address, e.g. :853
+  DOQ_LISTEN       Optional DoQ UDP address, e.g. :853
+  ACME_DOMAIN      Optional ACME domain (requires ACME_EMAIL and ports 80/443)
+  ACME_EMAIL       ACME account email
+  ACME_HTTP_LISTEN ACME HTTP-01 listen address (default: :80)
+  ACME_TLS_LISTEN  ACME HTTPS listen address (default: :443)
 EOF
 }
 
@@ -132,6 +144,20 @@ else
   chmod 640 "$CONFIG_DIR/admin-password" 2>/dev/null || true
 fi
 
+EXTRA_ARGS=""
+if [ -n "$DOT_LISTEN" ]; then EXTRA_ARGS="$EXTRA_ARGS -dot-listen $DOT_LISTEN"; fi
+if [ -n "$DOQ_LISTEN" ]; then EXTRA_ARGS="$EXTRA_ARGS -doq-listen $DOQ_LISTEN"; fi
+if [ -n "$ACME_DOMAIN" ]; then
+  if [ -z "$ACME_EMAIL" ]; then echo "ACME_DOMAIN requires ACME_EMAIL" >&2; exit 1; fi
+  EXTRA_ARGS="$EXTRA_ARGS -acme-domain $ACME_DOMAIN -acme-email $ACME_EMAIL -acme-http-listen $ACME_HTTP_LISTEN -acme-tls-listen $ACME_TLS_LISTEN"
+fi
+ACME_CAPABILITIES=""
+if [ -n "$ACME_DOMAIN" ]; then
+  ACME_CAPABILITIES="AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+"
+fi
+
 cat > "/etc/systemd/system/${SERVICE_NAME}" <<EOF
 [Unit]
 Description=device-dns DoH panel
@@ -143,11 +169,11 @@ Type=simple
 User=devdns
 Group=devdns
 WorkingDirectory=${DATA_DIR}
-ExecStart=${BINARY} -listen ${LISTEN} -data ${DATA_DIR}/data.json -upstream ${UPSTREAM} -admin-password-file ${CONFIG_DIR}/admin-password
+ExecStart=${BINARY} -listen ${LISTEN} -data ${DATA_DIR}/data.json -upstream ${UPSTREAM} -admin-password-file ${CONFIG_DIR}/admin-password${EXTRA_ARGS}
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
-PrivateTmp=true
+${ACME_CAPABILITIES}PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=${DATA_DIR}

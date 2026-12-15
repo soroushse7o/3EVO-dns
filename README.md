@@ -141,6 +141,16 @@ curl -fsSL https://raw.githubusercontent.com/soroushse7o/3EVO-dns/main/install-r
 
 This downloads `devdns-linux-amd64.tar.gz` or the arm64 package from the latest release, extracts it, and runs the normal systemd installer. For a private repo/release, either make the release public, set `GITHUB_TOKEN` and fetch the installer with token access, or use the checkout path below. The remote script also accepts `GITHUB_REPO`, `GITHUB_VERSION`, `LISTEN`, and `UPSTREAM`.
 
+Optional installer environment (pass with `sudo VAR=value ./install.sh` or export before running the installer; `install-remote.sh` inherits them when invoked through a shell that preserves them):
+
+```bash
+sudo DOT_LISTEN=:853 DOQ_LISTEN=:853 ./install.sh
+# ACME/HTTPS on 443 with HTTP-01 on 80:
+sudo ACME_DOMAIN=dns.example.com ACME_EMAIL=you@example.com ./install.sh
+```
+
+`ACME_DOMAIN` requires `ACME_EMAIL`, a real DNS name, and inbound ports 80/443. The unit gets `CAP_NET_BIND_SERVICE` for that mode. DoT/DoQ use the same mTLS device-certificate model described below.
+
 If the one-liner fails, do not paste the script into a file unless the URL line is intact. Use the one-liner, or download the script and debug it:
 
 ```bash
