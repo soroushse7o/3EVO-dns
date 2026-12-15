@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/caddyserver/certmagic"
 	"github.com/libdns/cloudflare"
@@ -71,6 +72,12 @@ func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, han
 		}()
 	} else {
 		log.Printf("ACME DNS-01 (Cloudflare) challenge enabled for %s", strings.Join(domains, ", "))
+		go func() {
+			log.Printf("panel HTTP on %s (DNS-01 mode; usable as a Cloudflare origin on port 80)", httpListen)
+			if err := (&http.Server{Addr: httpListen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}).ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("HTTP panel: %v", err)
+			}
+		}()
 	}
 
 	tlsCfg := cm.TLSConfig()
