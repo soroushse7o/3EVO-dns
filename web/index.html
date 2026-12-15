@@ -76,6 +76,20 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>Exit nodes</h2>
+          <span class="muted">Separate IPs for SmartDNS exit rules. Point clients at this IP on 443 (or run the exit on 443).</span>
+        </div>
+        <form id="exit-form" class="inline-form">
+          <input id="exit-name" placeholder="Exit name (e.g. EU edge)" required>
+          <input id="exit-address" placeholder="192.0.2.10 or 2001:db8::10" required>
+          <input id="exit-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
+          <button type="submit">Add exit</button>
+        </form>
+        <div id="exits" class="stack"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>Rules</h2>
           <span class="muted">Precedence: device block &gt; device allow &gt; global block &gt; global allow &gt; default allow.</span>
         </div>
@@ -91,9 +105,13 @@
             <option value="block">Block</option>
             <option value="allow">Allow</option>
             <option value="proxy">Proxy</option>
+            <option value="exit">Exit (SmartDNS)</option>
           </select>
           <select id="rule-node" disabled>
             <option value="">No node</option>
+          </select>
+          <select id="rule-exit" disabled>
+            <option value="">No exit</option>
           </select>
           <input id="rule-pattern" placeholder="example.com or *.example.com" required>
           <input id="rule-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">

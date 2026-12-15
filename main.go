@@ -33,6 +33,8 @@ func main() {
 	agentOnly := flag.Bool("agent-only", false, "run only the local DNS agent (no panel)")
 	dotListen := flag.String("dot-listen", "", "optional DoT (DNS over TLS) TCP listen address, e.g. :853")
 	doqListen := flag.String("doq-listen", "", "optional DoQ (DNS over QUIC) UDP listen address, e.g. :853")
+	exitListen := flag.String("exit-listen", "", "optional SNI exit proxy TCP listen address, e.g. :8443")
+	exitDestPort := flag.Int("exit-dest-port", 443, "destination port used by the SNI exit proxy")
 	caDir := flag.String("ca-dir", "", "directory for the device certificate CA (default: <data-dir>/ca)")
 	tlsName := flag.String("tls-name", "", "extra DNS name for the generated local DoT/DoQ server certificate")
 	ldapURL := flag.String("ldap-url", "", "optional LDAP/LDAPS URL, e.g. ldaps://ldap.example.com:636")
@@ -113,6 +115,13 @@ func main() {
 	}
 
 	doh := NewDohServer(store, upstreams)
+	if *exitListen != "" {
+		go func() {
+			if err := runExit(*exitListen, *exitDestPort, store); err != nil {
+				log.Printf("SNI exit proxy stopped: %v", err)
+			}
+		}()
+	}
 	api := newAPIWithCA(store, ca)
 	if *ldapURL != "" {
 		if *ldapUserBase == "" {

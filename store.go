@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,22 +50,35 @@ type Device struct {
 }
 
 type Rule struct {
-	ID       string `json:"id"`
-	Scope    string `json:"scope"` // global | device
-	DeviceID string `json:"device_id,omitempty"`
-	Action   string `json:"action"` // allow | block | proxy
-	Pattern  string `json:"pattern"`
-	NodeID   string `json:"node_id,omitempty"`
-	Enabled  bool   `json:"enabled"`
-	Priority int    `json:"priority"`
-	Created  string `json:"created"`
-	Note     string `json:"note,omitempty"`
+	ID         string `json:"id"`
+	Scope      string `json:"scope"` // global | device
+	DeviceID   string `json:"device_id,omitempty"`
+	Action     string `json:"action"` // allow | block | proxy | exit
+	Pattern    string `json:"pattern"`
+	NodeID     string `json:"node_id,omitempty"`
+	ExitNodeID string `json:"exit_node_id,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	Priority   int    `json:"priority"`
+	Created    string `json:"created"`
+	Note       string `json:"note,omitempty"`
 }
 
 type Node struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	URL      string `json:"url"` // DoH endpoint, e.g. https://node.example.com/dns-query
+	Enabled  bool   `json:"enabled"`
+	Priority int    `json:"priority"`
+	Created  string `json:"created"`
+}
+
+// ExitNode is a separate network exit for SmartDNS rules. The DNS server
+// returns Address for matching domains; the exit terminates nothing and relays
+// the original TLS ClientHello/SNI to the real destination on 443.
+type ExitNode struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Address  string `json:"address"` // IPv4/IPv6 literal; clients connect to 443/80
 	Enabled  bool   `json:"enabled"`
 	Priority int    `json:"priority"`
 	Created  string `json:"created"`
@@ -101,6 +115,7 @@ type Data struct {
 	Devices         []Device       `json:"devices"`
 	Rules           []Rule         `json:"rules"`
 	Nodes           []Node         `json:"nodes,omitempty"`
+	Exits           []ExitNode     `json:"exits,omitempty"`
 	MFA             map[string]MFA `json:"mfa,omitempty"`
 	Logs            []LogEntry     `json:"logs"`
 	LegacyBlocklist []BlockEntry   `json:"blocklist,omitempty"`
@@ -113,11 +128,11 @@ type Store struct {
 }
 
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, data: Data{Version: 3}}
+	s := &Store{path: path, data: Data{Version: 4}}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		if len(bytes.TrimSpace(b)) == 0 {
-			s.data = Data{Version: 3}
+			s.data = Data{Version: 4}
 		} else if err := json.Unmarshal(b, &s.data); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
@@ -135,6 +150,9 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if s.data.Nodes == nil {
 		s.data.Nodes = []Node{}
+	}
+	if s.data.Exits == nil {
+		s.data.Exits = []ExitNode{}
 	}
 	if s.data.MFA == nil {
 		s.data.MFA = map[string]MFA{}
@@ -156,7 +174,7 @@ func OpenStore(path string) (*Store, error) {
 		}
 		s.data.LegacyBlocklist = nil
 	}
-	s.data.Version = 3
+	s.data.Version = 4
 	return s, nil
 }
 
@@ -728,10 +746,16 @@ func (s *Store) DeleteDevice(id string) error {
 }
 
 func (s *Store) AddRule(scope, deviceID, action, pattern, note string, priority int) (Rule, error) {
-	return s.AddRuleFull(scope, deviceID, action, pattern, "", note, priority)
+	return s.AddRuleFullEx(scope, deviceID, action, pattern, "", "", note, priority)
 }
 
 func (s *Store) AddRuleFull(scope, deviceID, action, pattern, nodeID, note string, priority int) (Rule, error) {
+	return s.AddRuleFullEx(scope, deviceID, action, pattern, nodeID, "", note, priority)
+}
+
+// AddRuleFullEx adds a rule. exitNodeID is required for action=exit and must
+// be empty for other actions; nodeID is required for action=proxy.
+func (s *Store) AddRuleFullEx(scope, deviceID, action, pattern, nodeID, exitNodeID, note string, priority int) (Rule, error) {
 	scope = strings.ToLower(strings.TrimSpace(scope))
 	action = strings.ToLower(strings.TrimSpace(action))
 	pattern = strings.ToLower(strings.TrimSpace(pattern))
@@ -744,14 +768,25 @@ func (s *Store) AddRuleFull(scope, deviceID, action, pattern, nodeID, note strin
 	if scope == "global" {
 		deviceID = ""
 	}
-	if action != "allow" && action != "block" && action != "proxy" {
-		return Rule{}, fmt.Errorf("action must be allow, block or proxy")
+	if action != "allow" && action != "block" && action != "proxy" && action != "exit" {
+		return Rule{}, fmt.Errorf("action must be allow, block, proxy or exit")
 	}
 	if action == "proxy" && nodeID == "" {
 		return Rule{}, fmt.Errorf("node_id is required for proxy rules")
 	}
+	if action == "exit" && exitNodeID == "" {
+		return Rule{}, fmt.Errorf("exit_node_id is required for exit rules")
+	}
 	if action != "proxy" && nodeID != "" {
 		return Rule{}, fmt.Errorf("node_id is only allowed for proxy rules")
+	}
+	if action != "exit" && exitNodeID != "" {
+		return Rule{}, fmt.Errorf("exit_node_id is only allowed for exit rules")
+	}
+	if action == "exit" {
+		if _, ok := s.ExitByID(exitNodeID); !ok {
+			return Rule{}, fmt.Errorf("exit node not found")
+		}
 	}
 	if pattern == "" {
 		return Rule{}, fmt.Errorf("pattern is empty")
@@ -771,21 +806,25 @@ func (s *Store) AddRuleFull(scope, deviceID, action, pattern, nodeID, note strin
 		return Rule{}, fmt.Errorf("priority must be 0-1000")
 	}
 	r := Rule{
-		ID:       randomID(16),
-		Scope:    scope,
-		DeviceID: deviceID,
-		Action:   action,
-		Pattern:  pattern,
-		NodeID:   nodeID,
-		Enabled:  true,
-		Priority: priority,
-		Created:  time.Now().UTC().Format(time.RFC3339),
-		Note:     note,
+		ID:         randomID(16),
+		Scope:      scope,
+		DeviceID:   deviceID,
+		Action:     action,
+		Pattern:    pattern,
+		NodeID:     nodeID,
+		ExitNodeID: exitNodeID,
+		Enabled:    true,
+		Priority:   priority,
+		Created:    time.Now().UTC().Format(time.RFC3339),
+		Note:       note,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if action == "exit" && !s.exitEnabledLocked(exitNodeID) {
+		return Rule{}, fmt.Errorf("exit node is disabled")
+	}
 	for _, x := range s.data.Rules {
-		if x.Scope == r.Scope && x.DeviceID == r.DeviceID && x.Action == r.Action && x.Pattern == r.Pattern && x.NodeID == r.NodeID {
+		if x.Scope == r.Scope && x.DeviceID == r.DeviceID && x.Action == r.Action && x.Pattern == r.Pattern && x.NodeID == r.NodeID && x.ExitNodeID == r.ExitNodeID {
 			return Rule{}, fmt.Errorf("duplicate rule")
 		}
 	}
@@ -794,6 +833,15 @@ func (s *Store) AddRuleFull(scope, deviceID, action, pattern, nodeID, note strin
 		return Rule{}, err
 	}
 	return r, nil
+}
+
+func (s *Store) exitEnabledLocked(id string) bool {
+	for _, n := range s.data.Exits {
+		if n.ID == id {
+			return n.Enabled
+		}
+	}
+	return false
 }
 
 func (s *Store) RulesView() []Rule {
@@ -912,6 +960,110 @@ func (s *Store) DeleteNode(id string) error {
 	return s.lockedSave()
 }
 
+func (s *Store) AddExitNode(name, address string, priority int) (ExitNode, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ExitNode{}, fmt.Errorf("exit name is required")
+	}
+	if len(name) > 120 {
+		return ExitNode{}, fmt.Errorf("exit name is too long")
+	}
+	ip := net.ParseIP(strings.TrimSpace(address))
+	if ip == nil {
+		return ExitNode{}, fmt.Errorf("exit address must be an IPv4/IPv6 literal")
+	}
+	if priority < 0 || priority > 1000 {
+		return ExitNode{}, fmt.Errorf("priority must be 0-1000")
+	}
+	n := ExitNode{
+		ID:       randomID(16),
+		Name:     name,
+		Address:  ip.String(),
+		Enabled:  true,
+		Priority: priority,
+		Created:  time.Now().UTC().Format(time.RFC3339),
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.data.Exits {
+		if x.Address == n.Address {
+			return ExitNode{}, fmt.Errorf("duplicate exit address")
+		}
+	}
+	s.data.Exits = append(s.data.Exits, n)
+	if err := s.lockedSave(); err != nil {
+		return ExitNode{}, err
+	}
+	return n, nil
+}
+
+func (s *Store) ExitsView() []ExitNode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ExitNode, len(s.data.Exits))
+	copy(out, s.data.Exits)
+	return out
+}
+
+func (s *Store) ExitByID(id string) (ExitNode, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, n := range s.data.Exits {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return ExitNode{}, false
+}
+
+func (s *Store) SetExitEnabled(id string, enabled bool) (ExitNode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Exits {
+		if s.data.Exits[i].ID == id {
+			s.data.Exits[i].Enabled = enabled
+			if err := s.lockedSave(); err != nil {
+				return ExitNode{}, err
+			}
+			return s.data.Exits[i], nil
+		}
+	}
+	return ExitNode{}, fmt.Errorf("exit not found")
+}
+
+func (s *Store) DeleteExit(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.data.Rules {
+		if r.ExitNodeID == id {
+			return fmt.Errorf("exit is referenced by an exit rule")
+		}
+	}
+	idx := -1
+	for i, n := range s.data.Exits {
+		if n.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("exit not found")
+	}
+	s.data.Exits = append(s.data.Exits[:idx], s.data.Exits[idx+1:]...)
+	return s.lockedSave()
+}
+
+func (s *Store) HasExitRule(domain string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.data.Rules {
+		if r.Enabled && r.Action == "exit" && patternMatches(r.Pattern, domain) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) SetRuleEnabled(id string, enabled bool) (Rule, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -947,7 +1099,7 @@ func ruleTier(r Rule, deviceID string) int {
 		return 2
 	}
 	if r.Scope == "global" {
-		if r.Action == "allow" || r.Action == "proxy" {
+		if r.Action == "allow" || r.Action == "proxy" || r.Action == "exit" {
 			return 3
 		}
 		return 4
@@ -956,7 +1108,7 @@ func ruleTier(r Rule, deviceID string) int {
 }
 
 func ruleRank(r Rule) int {
-	if r.Action == "proxy" {
+	if r.Action == "proxy" || r.Action == "exit" {
 		return 0
 	}
 	return 1

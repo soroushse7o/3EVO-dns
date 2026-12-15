@@ -50,6 +50,14 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
 - **LDAP.** Optional LDAP/LDAPS authentication for panel logins. The service bind account searches for the user; the supplied user password is then bound. The username must exist and be active in the panel. LDAP is an authentication source only — there is no automatic group/role mapping in this version.
 - **ACME.** Optional `-acme-domain` (comma-separated for multiple names) obtains/renews an HTTPS certificate and serves the panel/DoH on `-acme-tls-listen`; DoT/DoQ reuse the same certmagic TLS config with mTLS. By default it uses HTTP-01 and requires inbound port 80 plus a DNS record that points directly at the server. In ACME mode the panel also listens plain HTTP on `-listen` (installer default `0.0.0.0:8080`) so a Cloudflare origin can point there; keep the edge HTTPS-terminated and restrict the origin as appropriate. With `CF_API_TOKEN` (or `-cloudflare-token`) it uses Cloudflare DNS-01, which also works for Cloudflare-proxied names. You need a real domain (not an IP). If ACME is not configured, use `-cert/-key` or a reverse proxy.
 
+### v1.2: SmartDNS exit nodes and TLS SNI passthrough
+
+- **Exit nodes.** An exit is a separate IP/port where clients are expected to connect (normally 443). DNS rules with `action: exit` and `exit_node_id` return that address for A/AAAA queries instead of an upstream address. This is SmartDNS: the client gets the exit IP, and the exit carries traffic to the original destination.
+- **Exit proxy.** The same binary can run an SNI exit proxy with `-exit-listen :8443` (or `:443` on a dedicated exit host) and `-exit-dest-port 443`. It reads the TLS ClientHello, checks that an enabled exit rule matches the SNI, then relays the original TLS bytes to `sni:443` without terminating TLS or reading the HTTP request.
+- **Exit API.** `GET/POST /api/exits`, `PATCH /api/exits/{id}` for enable/disable, and `DELETE /api/exits/{id}` (rejected while an exit rule references it). Rule creation accepts `exit_node_id`; the panel shows exit rules in the rule list.
+- **Scope of this MVP.** Exit rules are TLS/HTTPS-only (SNI on 443 by default). They do not yet implement UDP/L4 gaming relay, per-port TCP routing, or HTTP port 80. A separate exit node in a reachable country is still required for actual bypass; DNS and exit on the same host does not change the route.
+- **Data migration.** `Exits` is additive; existing `data.json` loads with exits initialized empty. Existing rules keep working.
+
 ## Request flow
 
 ```
@@ -221,6 +229,8 @@ The reference unit is `deploy/systemd/devdns.service`; `install.sh` generates an
 -agent-bootstrap     bootstrap DNS IP:port for resolving the DoH hostname (default 1.1.1.1:53)
 -agent-insecure      skip TLS verification (development only)
 -trusted-proxy       comma-separated CIDRs allowed to set X-Forwarded-For (default 127.0.0.0/8,::1/128)
+-exit-listen         optional SNI exit proxy TCP listen address (e.g. :8443); enables the exit listener
+-exit-dest-port      destination port used by the SNI exit proxy (default 443)
 ```
 
 Manual example:

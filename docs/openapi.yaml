@@ -292,6 +292,65 @@ paths:
       responses:
         '204':
           description: Deleted
+  /api/exits:
+    get:
+      tags: [exits]
+      summary: List SmartDNS exit nodes
+      responses:
+        '200':
+          description: Exits with rule counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ExitNode'
+    post:
+      tags: [exits]
+      summary: Add an exit node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExitRequest'
+      responses:
+        '200':
+          description: Exit created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitNode'
+  /api/exits/{id}:
+    patch:
+      tags: [exits]
+      summary: Enable/disable an exit
+      parameters:
+        - $ref: '#/components/parameters/ExitID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated exit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitNode'
+    delete:
+      tags: [exits]
+      summary: Delete an exit
+      parameters:
+        - $ref: '#/components/parameters/ExitID'
+      responses:
+        '204':
+          description: Deleted
   /api/users:
     get:
       tags: [users]
@@ -618,12 +677,16 @@ components:
           type: string
         action:
           type: string
-          enum: [allow, block, proxy]
+          enum: [allow, block, proxy, exit]
         pattern:
           type: string
         node_id:
           type: string
         node_name:
+          type: string
+        exit_node_id:
+          type: string
+        exit_node_name:
           type: string
         note:
           type: string
@@ -646,16 +709,56 @@ components:
           description: Required for device scope
         action:
           type: string
-          enum: [allow, block, proxy]
+          enum: [allow, block, proxy, exit]
         pattern:
           type: string
         node_id:
           type: string
           description: Required for proxy
+        exit_node_id:
+          type: string
+          description: Required for exit
         note:
           type: string
         priority:
           type: integer
+    ExitNode:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        address:
+          type: string
+          description: IPv4/IPv6 literal; clients connect to port 443
+        enabled:
+          type: boolean
+        priority:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        rule_count:
+          type: integer
+          description: Panel-only view field
+    CreateExitRequest:
+      type: object
+      required: [name, address]
+      properties:
+        name:
+          type: string
+        address:
+          type: string
+          description: IPv4/IPv6 literal
+        priority:
+          type: integer
+    ExitID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
     Node:
       type: object
       properties:

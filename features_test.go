@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -218,5 +219,77 @@ func TestLoginRequiresCurrentTOTP(t *testing.T) {
 	api.routes().ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusUnauthorized {
 		t.Fatalf("empty TOTP status = %d, want 401", rec2.Code)
+	}
+}
+
+func TestExitAPIAndRule(t *testing.T) {
+	s := newTestStore(t)
+	srv := httptest.NewServer(newAPI(s).routes())
+	defer srv.Close()
+
+	login := func() *http.Cookie {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"username":"admin","password":"password123"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login status %d", resp.StatusCode)
+		}
+		for _, c := range resp.Cookies() {
+			if c.Name == "devdns_session" {
+				return c
+			}
+		}
+		t.Fatal("no session")
+		return nil
+	}
+	cookie := login()
+	req := func(method, path, body string) *http.Response {
+		t.Helper()
+		r, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := req("POST", "/api/exits", `{"name":"test-exit","address":"192.0.2.10","priority":0}`)
+	var exit struct {
+		ID string `json:"id"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("create exit status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&exit); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if exit.ID == "" {
+		t.Fatal("empty exit id")
+	}
+
+	resp = req("POST", "/api/rules", `{"scope":"global","action":"exit","pattern":"exit.test","exit_node_id":"`+exit.ID+`","priority":0}`)
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("create exit rule status %d: %s", resp.StatusCode, b)
+	}
+	resp.Body.Close()
+
+	resp = req("GET", "/api/rules", "")
+	rules, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(rules), "exit.test") || !strings.Contains(string(rules), "test-exit") {
+		t.Fatalf("exit rule missing: %s", rules)
 	}
 }

@@ -3,6 +3,7 @@ const $rules = $("rules");
 let current = null;
 let devices = [];
 let nodes = [];
+let exits = [];
 let users = [];
 
 function esc(value) {
@@ -64,6 +65,7 @@ function applyRole() {
   const manage = canManage();
   $("device-form").classList.toggle("hidden", !manage);
   $("rule-form").classList.toggle("hidden", !manage);
+  $("exit-form").classList.toggle("hidden", !manage);
   $("users-card").classList.toggle("hidden", current?.role !== "admin");
 }
 
@@ -116,7 +118,7 @@ function renderRules(rules) {
           <strong>${esc(r.pattern)}</strong>
           <small class="muted">${esc(r.scope)}${r.device_name ? " · " + esc(r.device_name) : ""}</small>
         </div>
-        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.node_name ? " · node " + esc(r.node_name) : ""}${r.note ? " · " + esc(r.note) : ""}</small>
+        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.node_name ? " · node " + esc(r.node_name) : ""}${r.exit_node_name ? " · exit " + esc(r.exit_node_name) : ""}${r.note ? " · " + esc(r.note) : ""}</small>
       </div>
       <div class="row">
               ${canManage() ? `<label class="switch"><input type="checkbox" data-action="rule-toggle" ${r.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${r.enabled ? "enabled" : "disabled"}</span>`}
@@ -144,6 +146,29 @@ function renderNodes(list) {
       <div class="row">
         ${canManage() ? `<label class="switch"><input type="checkbox" data-action="node-toggle" ${n.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${n.enabled ? "enabled" : "disabled"}</span>`}
         ${canManage() ? '<button class="danger small" data-action="node-delete">Delete</button>' : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+function renderExits(list) {
+  exits = list;
+  const box = $("#exits");
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">No exits yet. Add a separate exit IP for SmartDNS exit rules.</p>';
+    return;
+  }
+  box.innerHTML = list.map((n) => `
+    <div class="rule" data-id="${esc(n.id)}">
+      <div class="rule-main">
+        <div class="row"><strong>${esc(n.name)}</strong>
+          ${n.enabled ? '<span class="badge allow">enabled</span>' : '<span class="badge block">disabled</span>'}
+        </div>
+        <small class="muted"><code>${esc(n.address)}</code> · port 443 · priority ${n.priority} · ${n.rule_count} exit rules</small>
+      </div>
+      <div class="row">
+        ${canManage() ? `<label class="switch"><input type="checkbox" data-action="exit-toggle" ${n.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${n.enabled ? "enabled" : "disabled"}</span>`}
+        ${canManage() ? '<button class="danger small" data-action="exit-delete">Delete</button>' : ""}
       </div>
     </div>
   `).join("");
@@ -195,10 +220,21 @@ function populateRuleNodes(selected = "") {
   ).join("");
 }
 
+function populateRuleExits(selected = "") {
+  const sel = $("rule-exit");
+  sel.innerHTML = '<option value="">No exit</option>' + exits.filter((n) => n.enabled).map((n) =>
+    `<option value="${esc(n.id)}" ${n.id === selected ? "selected" : ""}>${esc(n.name)} (${esc(n.address)})</option>`
+  ).join("");
+}
+
 function syncRuleAction() {
-  const isProxy = $("rule-action").value === "proxy";
+  const action = $("rule-action").value;
+  const isProxy = action === "proxy";
+  const isExit = action === "exit";
   $("rule-node").disabled = !isProxy;
+  $("rule-exit").disabled = !isExit;
   if (!isProxy) $("rule-node").value = "";
+  if (!isExit) $("rule-exit").value = "";
 }
 
 function syncRuleDevice() {
@@ -243,6 +279,7 @@ async function loadAll() {
     api("/api/rules"),
     api("/api/logs?limit=1"),
     api("/api/nodes"),
+    api("/api/exits"),
   ]);
   renderStats(summary);
   renderDevices(list);
@@ -250,6 +287,7 @@ async function loadAll() {
   renderNodes(nodeList);
   populateRuleDevices();
   populateRuleNodes();
+  populateRuleExits();
   if (current?.role === "admin") {
     renderUsers(await api("/api/users"));
   }
@@ -395,6 +433,7 @@ $("rule-form").addEventListener("submit", async (e) => {
     device_id: scope === "device" ? $("rule-device").value : "",
     action: $("rule-action").value,
     node_id: $("rule-action").value === "proxy" ? $("rule-node").value : "",
+    exit_node_id: $("rule-action").value === "exit" ? $("rule-exit").value : "",
     pattern: $("rule-pattern").value,
     priority: Number($("rule-priority").value || 0),
     note: $("rule-note").value,
@@ -403,10 +442,34 @@ $("rule-form").addEventListener("submit", async (e) => {
     toast("Choose a node for a proxy rule");
     return;
   }
+  if (body.action === "exit" && !body.exit_node_id) {
+    toast("Choose an exit for an exit rule");
+    return;
+  }
   try {
     await api("/api/rules", { method: "POST", body });
     $("rule-pattern").value = "";
     $("rule-note").value = "";
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("exit-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/exits", {
+      method: "POST",
+      body: {
+        name: $("exit-name").value,
+        address: $("exit-address").value,
+        priority: Number($("exit-priority").value || 0),
+      },
+    });
+    $("exit-name").value = "";
+    $("exit-address").value = "";
+    $("exit-priority").value = "0";
     await loadAll();
   } catch (err) {
     toast(err.message);
@@ -427,6 +490,33 @@ $("node-form").addEventListener("submit", async (e) => {
     $("node-name").value = "";
     $("node-url").value = "";
     $("node-priority").value = "0";
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("exits").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const id = btn.closest("[data-id]").dataset.id;
+  try {
+    if (btn.dataset.action === "exit-delete") {
+      if (!confirm("Delete this exit? Exit rules referencing it will be invalidated.")) return;
+      await api(`/api/exits/${encodeURIComponent(id)}`, { method: "DELETE" });
+    }
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("exits").addEventListener("change", async (e) => {
+  const box = e.target.closest('input[data-action="exit-toggle"]');
+  if (!box) return;
+  const id = box.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/exits/${encodeURIComponent(id)}`, { method: "PATCH", body: { enabled: box.checked } });
     await loadAll();
   } catch (err) {
     toast(err.message);

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -152,6 +153,14 @@ func (s *DohServer) answer(msg *dns.Msg, device Device) *dns.Msg {
 
 	if action == "block" {
 		resp = blockedResponse(msg)
+	} else if action == "exit" {
+		if resp, upstream, err = s.resolveExit(msg, ruleID); err != nil {
+			log.Printf("exit node failed (%s): %v; returning SERVFAIL", ruleID, err)
+			resp = new(dns.Msg)
+			resp.SetRcode(msg, dns.RcodeServerFailure)
+			resp.RecursionAvailable = true
+			action = "error"
+		}
 	} else if action == "proxy" {
 		if resp, upstream, err = s.resolveNode(msg, ruleID); err != nil {
 			// Fall back to the normal upstreams if the node is unavailable.
@@ -185,6 +194,57 @@ func blockedResponse(req *dns.Msg) *dns.Msg {
 	m.SetRcode(req, dns.RcodeNameError)
 	m.RecursionAvailable = true
 	return m
+}
+
+func (s *DohServer) resolveExit(msg *dns.Msg, ruleID string) (*dns.Msg, string, error) {
+	rule, ok := s.store.RuleByID(ruleID)
+	if !ok || rule.ExitNodeID == "" {
+		return nil, "", fmt.Errorf("exit rule has no exit node")
+	}
+	exit, ok := s.store.ExitByID(rule.ExitNodeID)
+	if !ok || !exit.Enabled {
+		return nil, "", fmt.Errorf("exit node %s is unavailable", rule.ExitNodeID)
+	}
+	ip := net.ParseIP(exit.Address)
+	if ip == nil {
+		return nil, "", fmt.Errorf("exit address %q is not an IP", exit.Address)
+	}
+	q := msg.Question[0]
+	resp := new(dns.Msg)
+	resp.SetReply(msg)
+	resp.Authoritative = true
+	resp.RecursionAvailable = true
+
+	add := func(rr dns.RR) {
+		resp.Answer = append(resp.Answer, rr)
+	}
+	switch q.Qtype {
+	case dns.TypeA:
+		if v4 := ip.To4(); v4 != nil {
+			add(&dns.A{
+				Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+				A:   v4,
+			})
+		}
+	case dns.TypeAAAA:
+		if v16 := ip.To16(); v16 != nil && ip.To4() == nil {
+			add(&dns.AAAA{
+				Hdr:  dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60},
+				AAAA: v16,
+			})
+		}
+	case dns.TypeANY:
+		if v4 := ip.To4(); v4 != nil {
+			add(&dns.A{Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: v4})
+		}
+		if v16 := ip.To16(); v16 != nil && ip.To4() == nil {
+			add(&dns.AAAA{Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60}, AAAA: v16})
+		}
+	default:
+		// TXT/PTR/MX etc. are not redirected by SmartDNS; use the normal upstreams.
+		return s.resolve(msg)
+	}
+	return resp, "exit:" + exit.Name, nil
 }
 
 func (s *DohServer) resolveNode(msg *dns.Msg, ruleID string) (*dns.Msg, string, error) {

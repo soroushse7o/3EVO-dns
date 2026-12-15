@@ -185,18 +185,20 @@ type deviceView struct {
 }
 
 type ruleView struct {
-	ID         string `json:"id"`
-	Scope      string `json:"scope"`
-	DeviceID   string `json:"device_id,omitempty"`
-	DeviceName string `json:"device_name,omitempty"`
-	Action     string `json:"action"`
-	Pattern    string `json:"pattern"`
-	NodeID     string `json:"node_id,omitempty"`
-	NodeName   string `json:"node_name,omitempty"`
-	Enabled    bool   `json:"enabled"`
-	Priority   int    `json:"priority"`
-	Created    string `json:"created"`
-	Note       string `json:"note,omitempty"`
+	ID           string `json:"id"`
+	Scope        string `json:"scope"`
+	DeviceID     string `json:"device_id,omitempty"`
+	DeviceName   string `json:"device_name,omitempty"`
+	Action       string `json:"action"`
+	Pattern      string `json:"pattern"`
+	NodeID       string `json:"node_id,omitempty"`
+	NodeName     string `json:"node_name,omitempty"`
+	ExitNodeID   string `json:"exit_node_id,omitempty"`
+	ExitNodeName string `json:"exit_node_name,omitempty"`
+	Enabled      bool   `json:"enabled"`
+	Priority     int    `json:"priority"`
+	Created      string `json:"created"`
+	Note         string `json:"note,omitempty"`
 }
 
 type userView struct {
@@ -226,7 +228,7 @@ func (a *API) ruleView(r Rule, devices []Device) ruleView {
 	v := ruleView{
 		ID: r.ID, Scope: r.Scope, DeviceID: r.DeviceID, Action: r.Action,
 		Pattern: r.Pattern, Enabled: r.Enabled, Priority: r.Priority,
-		Created: r.Created, Note: r.Note, NodeID: r.NodeID,
+		Created: r.Created, Note: r.Note, NodeID: r.NodeID, ExitNodeID: r.ExitNodeID,
 	}
 	if r.Scope == "device" {
 		for _, d := range devices {
@@ -239,6 +241,11 @@ func (a *API) ruleView(r Rule, devices []Device) ruleView {
 	if r.NodeID != "" {
 		if n, ok := a.store.NodeByID(r.NodeID); ok {
 			v.NodeName = n.Name
+		}
+	}
+	if r.ExitNodeID != "" {
+		if n, ok := a.store.ExitByID(r.ExitNodeID); ok {
+			v.ExitNodeName = n.Name
 		}
 	}
 	return v
@@ -566,13 +573,14 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 		return
 	}
 	var in struct {
-		Scope    string `json:"scope"`
-		DeviceID string `json:"device_id"`
-		Action   string `json:"action"`
-		Pattern  string `json:"pattern"`
-		NodeID   string `json:"node_id"`
-		Note     string `json:"note"`
-		Priority int    `json:"priority"`
+		Scope      string `json:"scope"`
+		DeviceID   string `json:"device_id"`
+		Action     string `json:"action"`
+		Pattern    string `json:"pattern"`
+		NodeID     string `json:"node_id"`
+		ExitNodeID string `json:"exit_node_id"`
+		Note       string `json:"note"`
+		Priority   int    `json:"priority"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -597,7 +605,20 @@ func (a *API) handleCreateRule(w http.ResponseWriter, r *http.Request, u User) {
 		writeErr(w, http.StatusBadRequest, "node_id is only allowed for proxy rules")
 		return
 	}
-	rule, err := a.store.AddRuleFull(in.Scope, in.DeviceID, in.Action, in.Pattern, in.NodeID, in.Note, in.Priority)
+	if in.Action == "exit" {
+		if in.ExitNodeID == "" {
+			writeErr(w, http.StatusBadRequest, "exit_node_id is required for exit rules")
+			return
+		}
+		if _, ok := a.store.ExitByID(in.ExitNodeID); !ok {
+			writeErr(w, http.StatusBadRequest, "exit node not found")
+			return
+		}
+	} else if in.ExitNodeID != "" {
+		writeErr(w, http.StatusBadRequest, "exit_node_id is only allowed for exit rules")
+		return
+	}
+	rule, err := a.store.AddRuleFullEx(in.Scope, in.DeviceID, in.Action, in.Pattern, in.NodeID, in.ExitNodeID, in.Note, in.Priority)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -668,6 +689,89 @@ func (a *API) handleIssueCertificate(w http.ResponseWriter, r *http.Request, u U
 		"not_after": notAfter.UTC().Format(time.RFC3339),
 		"note":      "The private key is shown once. Import it in your DoT/DoQ client along with this certificate.",
 	})
+}
+
+type exitNodeView struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Address   string `json:"address"`
+	Enabled   bool   `json:"enabled"`
+	Priority  int    `json:"priority"`
+	Created   string `json:"created"`
+	RuleCount int    `json:"rule_count"`
+}
+
+func (a *API) exitView(n ExitNode) exitNodeView {
+	v := exitNodeView{ID: n.ID, Name: n.Name, Address: n.Address, Enabled: n.Enabled, Priority: n.Priority, Created: n.Created}
+	for _, r := range a.store.RulesView() {
+		if r.ExitNodeID == n.ID {
+			v.RuleCount++
+		}
+	}
+	return v
+}
+
+func (a *API) handleListExits(w http.ResponseWriter, r *http.Request, _ User) {
+	exits := a.store.ExitsView()
+	out := make([]exitNodeView, 0, len(exits))
+	for _, n := range exits {
+		out = append(out, a.exitView(n))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *API) handleCreateExit(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in struct {
+		Name     string `json:"name"`
+		Address  string `json:"address"`
+		Priority int    `json:"priority"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	n, err := a.store.AddExitNode(in.Name, in.Address, in.Priority)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.exitView(n))
+}
+
+func (a *API) handleToggleExit(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil || in.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	n, err := a.store.SetExitEnabled(r.PathValue("id"), *in.Enabled)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.exitView(n))
+}
+
+func (a *API) handleDeleteExit(w http.ResponseWriter, r *http.Request, u User) {
+	if u.Role != RoleAdmin && u.Role != RoleOperator {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if err := a.store.DeleteExit(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (a *API) handleListNodes(w http.ResponseWriter, r *http.Request, _ User) {
@@ -927,6 +1031,10 @@ func (a *API) routes() http.Handler {
 	mux.Handle("POST /api/nodes", a.require(RoleOperator, RoleAdmin)(a.handleCreateNode))
 	mux.Handle("PATCH /api/nodes/{id}", a.require(RoleOperator, RoleAdmin)(a.handleToggleNode))
 	mux.Handle("DELETE /api/nodes/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteNode))
+	mux.Handle("GET /api/exits", a.require(RoleViewer, RoleOperator, RoleAdmin)(a.handleListExits))
+	mux.Handle("POST /api/exits", a.require(RoleOperator, RoleAdmin)(a.handleCreateExit))
+	mux.Handle("PATCH /api/exits/{id}", a.require(RoleOperator, RoleAdmin)(a.handleToggleExit))
+	mux.Handle("DELETE /api/exits/{id}", a.require(RoleOperator, RoleAdmin)(a.handleDeleteExit))
 	mux.Handle("GET /api/users", a.require(RoleAdmin)(a.handleListUsers))
 	mux.Handle("POST /api/users", a.require(RoleAdmin)(a.handleCreateUser))
 	mux.Handle("PATCH /api/users/{id}", a.require(RoleAdmin)(a.handleUpdateUser))

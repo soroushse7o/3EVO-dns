@@ -20,6 +20,8 @@ fi
 UPSTREAM="${UPSTREAM:-1.1.1.1:53,8.8.8.8:53}"
 DOT_LISTEN="${DOT_LISTEN:-}"
 DOQ_LISTEN="${DOQ_LISTEN:-}"
+EXIT_LISTEN="${EXIT_LISTEN:-}"
+EXIT_DEST_PORT="${EXIT_DEST_PORT:-443}"
 ACME_DOMAIN="${ACME_DOMAIN:-}"
 ACME_EMAIL="${ACME_EMAIL:-}"
 ACME_HTTP_LISTEN="${ACME_HTTP_LISTEN:-:80}"
@@ -151,6 +153,7 @@ fi
 EXTRA_ARGS=""
 if [ -n "$DOT_LISTEN" ]; then EXTRA_ARGS="$EXTRA_ARGS -dot-listen $DOT_LISTEN"; fi
 if [ -n "$DOQ_LISTEN" ]; then EXTRA_ARGS="$EXTRA_ARGS -doq-listen $DOQ_LISTEN"; fi
+if [ -n "$EXIT_LISTEN" ]; then EXTRA_ARGS="$EXTRA_ARGS -exit-listen $EXIT_LISTEN -exit-dest-port $EXIT_DEST_PORT"; fi
 if [ -n "$ACME_DOMAIN" ]; then
   if [ -z "$ACME_EMAIL" ]; then echo "ACME_DOMAIN requires ACME_EMAIL" >&2; exit 1; fi
   EXTRA_ARGS="$EXTRA_ARGS -acme-domain $ACME_DOMAIN -acme-email $ACME_EMAIL -acme-http-listen $ACME_HTTP_LISTEN -acme-tls-listen $ACME_TLS_LISTEN"
