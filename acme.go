@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/caddyserver/certmagic"
 	"github.com/libdns/cloudflare"
@@ -15,7 +16,14 @@ import (
 // non-empty it uses Cloudflare DNS-01; otherwise it uses HTTP-01. It returns a
 // tls.Config with GetCertificate wired to certmagic.
 func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, handler http.Handler, caDir string) (*tls.Config, error) {
-	if domain == "" {
+	domains := make([]string, 0, 4)
+	for _, d := range strings.Split(domain, ",") {
+		d = strings.TrimSpace(d)
+		if d != "" {
+			domains = append(domains, d)
+		}
+	}
+	if len(domains) == 0 {
 		return nil, nil
 	}
 	cfg := &certmagic.Config{
@@ -48,8 +56,8 @@ func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, han
 	cm := certmagic.New(cache, *cfg)
 
 	go func() {
-		if err := cm.ManageSync(context.Background(), []string{domain}); err != nil {
-			log.Printf("ACME manage %s: %v", domain, err)
+		if err := cm.ManageSync(context.Background(), domains); err != nil {
+			log.Printf("ACME manage %v: %v", domains, err)
 		}
 	}()
 
@@ -62,7 +70,7 @@ func startACME(domain, email, httpListen, tlsListen, cloudflareToken string, han
 			}
 		}()
 	} else {
-		log.Printf("ACME DNS-01 (Cloudflare) challenge enabled for %s", domain)
+		log.Printf("ACME DNS-01 (Cloudflare) challenge enabled for %s", strings.Join(domains, ", "))
 	}
 
 	tlsCfg := cm.TLSConfig()
