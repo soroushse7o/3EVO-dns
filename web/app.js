@@ -85,8 +85,9 @@ function renderDevices(list) {
     <div class="device" data-id="${esc(d.id)}">
       <div class="device-main">
         <div class="row"><strong class="device-name">${esc(d.name)}</strong>
-                  ${canManage() ? `<label class="switch"><input type="checkbox" data-action="toggle" ${d.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${d.enabled ? "enabled" : "disabled"}</span>`}
-                </div>
+                          <span class="badge">${esc(d.platform || "other")}</span>
+                          ${canManage() ? `<label class="switch"><input type="checkbox" data-action="toggle" ${d.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${d.enabled ? "enabled" : "disabled"}</span>`}
+                        </div>
         <small class="muted">ID ${esc(d.id)} · ${d.queries} queries · ${d.blocked} blocked · ${d.rule_count} device rules</small>
         <small class="muted">last seen ${esc(d.last_seen || "—")}</small>
       </div>
@@ -214,12 +215,32 @@ async function loadAll() {
   await loadLogs();
 }
 
+function platformHelp(platform, device, token) {
+  const server = `${location.origin}/dns-query`;
+  const id = device ? device.id : "";
+  switch (platform) {
+    case "ios":
+      return "iOS: use a DoH client app that supports HTTP Basic auth (e.g. AdGuard for iOS with custom DoH, if your version has username/password fields). Server: " + server + "\nUsername (device ID): " + id + "\nPassword (device token): " + token + "\nNative iOS DNS profiles generally do not support Basic auth/custom headers; use an app that does.";
+    case "android":
+      return "Android: use a DoH client app that supports custom DoH + HTTP Basic auth (e.g. AdGuard for Android). Server: " + server + "\nUsername: " + id + "\nPassword: " + token + "\nIf the app only accepts one URL, you can test https://" + encodeURIComponent(id) + ":" + encodeURIComponent(token) + "@" + location.host + "/dns-query as a last resort; URLs/userinfo can leak into logs/history, so prefer separate fields.";
+    case "linux":
+      return "Linux: run the local agent with the server and token, then point the OS resolver at 127.0.0.1:53:\ndevdns -agent-only -agent-server '" + server + "' -agent-token '" + token + "'\n(or use a DoH client that supports HTTP Basic auth). Keep the agent running and test with a blocked domain.";
+    case "windows":
+      return "Windows: run the agent as a scheduled task/service with the server and token, then point the DNS resolver at 127.0.0.1:53:\ndevdns -agent-only -agent-server '" + server + "' -agent-token '" + token + "'\n(or use a DoH client that supports HTTP Basic auth). Test on Wi-Fi and any VPN split-tunnel settings.";
+    default:
+      return "Enrollment: server " + server + "\nUsername (device ID): " + id + "\nPassword (device token): " + token + "\nUse any DoH client that supports HTTP Basic auth, or run the local agent with these values.";
+  }
+}
+
 function showToken(title, device, token) {
   $("token-title").textContent = title;
   $("token-server").value = `${location.origin}/dns-query`;
   $("token-username").value = device.id;
   $("token-value").value = token;
   $("agent-command").textContent = `devdns -agent-only -agent-server "${location.origin}/dns-query" -agent-token "${token}"`;
+  const help = $("token-platform-help");
+  help.style.whiteSpace = "pre-line";
+  help.textContent = platformHelp(device.platform || "other", device, token);
   $("token-modal").classList.remove("hidden");
 }
 
@@ -262,7 +283,7 @@ $("logout").addEventListener("click", async () => {
 $("device-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    const result = await api("/api/devices", { method: "POST", body: { name: $("device-name").value } });
+    const result = await api("/api/devices", { method: "POST", body: { name: $("device-name").value, platform: $("device-platform").value } });
     $("device-name").value = "";
     showToken("Device added — copy the enrollment values", result.device, result.token);
     await loadAll();

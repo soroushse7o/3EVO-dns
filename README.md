@@ -13,7 +13,8 @@ A self-hosted personal DNS control plane with **per-device identity**, roles, ru
   - `Authorization: Bearer <device-token>`, or
   - HTTP Basic auth with `username = device ID`, `password = <device-token>` (useful for iOS apps such as AdGuard that have username/password fields).
 - Optional local agent on UDP/TCP port 53 that forwards DNS to the DoH endpoint with the device token.
-- systemd installation on Linux, including a hardened unit, data directory, admin-password file, and uninstall/purge.
+- systemd installation on Linux, including a hardened unit, data directory, admin-password file, uninstall/purge, and a one-line remote installer (`install-remote.sh`) that downloads a release package.
+- Devices can record a platform (`ios`, `android`, `linux`, `windows`, `other`); the panel shows platform-specific enrollment guidance and keeps the token/ID for any OS. Platform is metadata — the actual client/app/agent configuration is still up to the device.
 
 ## Features
 
@@ -64,6 +65,7 @@ policy_test.go                   wildcard/precedence-oriented unit tests
 api_test.go                      end-to-end DoH/API/role/persistence tests
 web/                             panel HTML/JS/CSS
 install.sh                       Linux systemd installer/uninstaller
+install-remote.sh                One-line release installer (curl | sudo bash)
 deploy/systemd/devdns.service    reference unit (install.sh generates its own)
 tools/dnsq/                      plain DNS test client
 tools/dohq/                      DoH test client
@@ -109,6 +111,14 @@ Note: the development environment used for this project was Windows, so the Linu
 ### Quick install
 
 Prerequisites: a Linux server (x86_64 or arm64), sudo/root, systemd, and a domain/DNS endpoint you control. Go 1.26+ is needed to build from source; otherwise use a binary from `dist/` or build on a machine with Go.
+
+One-line install from the GitHub release (public repo/release):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soroushse7o/3EVO-dns/main/install-remote.sh | sudo bash
+```
+
+This downloads `devdns-linux-amd64.tar.gz` or the arm64 package from the latest release, extracts it, and runs the normal systemd installer. For a private repo/release, either make the release public, set `GITHUB_TOKEN` and fetch the installer with token access, or use the checkout path below. The remote script also accepts `GITHUB_REPO`, `GITHUB_VERSION`, `LISTEN`, and `UPSTREAM`.
 
 ```bash
 cd device-dns-panel
@@ -294,6 +304,27 @@ On iOS 27 Split Tunnel, Connectivity Assist can bypass the tunnel for some queri
 
 iOS native profile limitation is deliberate: the panel does not have a separate unauthenticated "just give me DNS" mode. Fail-closed is safer than an open resolver.
 
+### Android / Linux / Windows
+
+The panel records a platform for each device and shows the exact server URL, device ID, and token in the enrollment modal. The platform is metadata; all platforms use the same DoH endpoint or the local agent.
+
+- **Android:** use a DoH client app that supports a custom DoH server plus HTTP Basic auth (for example AdGuard for Android, depending on version/settings). Enter the DoH URL, username = device ID, password = device token. If the app only accepts one URL, URL userinfo can be tested as a last resort, but prefer separate fields because URLs can leak.
+- **Linux:** copy the `devdns` Linux binary to the machine, run it as an agent, and point the OS resolver at `127.0.0.1:53`:
+  ```bash
+  ./devdns -agent-only \
+    -agent-server https://dns.example.com/dns-query \
+    -agent-token DEVICE_TOKEN
+  ```
+  Then configure `systemd-resolved`, `dnsmasq`, or the OS resolver to use `127.0.0.1:53`. Do not run two listeners on port 53. A DoH client with HTTP Basic auth is an alternative if the OS/app supports it.
+- **Windows:** copy `devdns-windows-amd64.exe`, run the agent as a scheduled task/service (or use a DoH client with Basic auth), and point the DNS resolver at `127.0.0.1:53`:
+  ```powershell
+  .\devdns-windows-amd64.exe -agent-only `
+    -agent-server https://dns.example.com/dns-query `
+    -agent-token DEVICE_TOKEN
+  ```
+  Test on Wi-Fi and with VPN/split-tunnel settings enabled.
+- **iOS:** see the AdGuard/client-app notes above; native profiles generally lack Basic auth.
+
 ### Other clients
 
 - Desktop/browser: use the app/browser DoH setting with the same URL and credentials where supported; otherwise use the local agent.
@@ -377,6 +408,8 @@ Operational notes:
 - احراز هویت دستگاه با Bearer token یا HTTP Basic (`username = device ID`, `password = token`)؛ هر کوئری با دستگاه ثبت می‌شود.
 - نقش‌ها: `admin` (همه‌چیز)، `operator` (دستگاه/قانون/لاگ، نه مدیریت کاربر)، `viewer` (فقط خواندن).
 - قوانین global/per-device با `allow`/`block`، pattern، priority، enable/disable و note.
+- نصب systemd با unit hardened، داده/رمز ادمین، uninstall/purge، و نصب یک‌خطی از ریلیز (`install-remote.sh`).
+- دستگاه‌ها می‌توانند platform ثبت کنند (`ios`، `android`، `linux`، `windows`، `other`) و پنل راهنمای enrollment مربوط به هر پلتفرم را نشان می‌دهد؛ platform فقط metadata است و تنظیم واقعی کلاینت/اپ/agent با دستگاه است.
 - اولویت: **device block > device allow > global allow > global block > default allow**؛ priority کم‌تر اولویت بیشتر؛ در تساوی زمان ساخت.
 - بدون قانون = allow. حالت whitelist-only/default-block در این نسخه نیست.
 - لاگ آخرین ۱۰۰۰ کوئری با زمان، دستگاه، دامنه، qtype، action، upstream و قانون/پتکرن تصمیم (یا `default`)؛ فیلتر دستگاه/action؛ شمارنده‌های query/blocked و last-seen.
@@ -409,6 +442,14 @@ Makefile/CI            build/test/CI
 ### نصب روی لینوکس
 
 نیازمند Linux (x86_64/arm64)، sudo/root و systemd. برای ساخت از سورس Go 1.26+ لازم است؛ وگرنه از `dist/` استفاده کنید. `install.sh` با `-f` باینری را انتخاب می‌کند (نه وابسته به execute bit) و با `uname -m` بین amd64/arm64 تفکیک می‌کند؛ اگر زیپ exec را حفظ نکرده باشد با `sudo bash install.sh` اجرا کن.
+
+نصب یک‌خطی از ریلیز (اگر repo/ریلیز public باشد):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soroushse7o/3EVO-dns/main/install-remote.sh | sudo bash
+```
+
+این اسکریپت آخرین ریلیز را برای معمار فعلی دانلود، از زیر می‌کشد و نصب systemd را اجرا می‌کند. برای repo/ریلیز خصوصی، ریلیز را public کن یا با `GITHUB_TOKEN` و دسترسی توکنی نصب کن، یا مسیر clone/دستور زیر را استفاده کن. متغیرهای `GITHUB_REPO`، `GITHUB_VERSION`، `LISTEN` و `UPSTREAM` پشتیبانی می‌شوند.
 
 ```bash
 cd device-dns-panel
@@ -467,6 +508,27 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://dns.example.com/api/health
 اگر origin مستقیم کار می‌کند و public نه: route/hostname، SSL، WAF/cache، و پاس شدن `Authorization`/POST را چک کنید.
 
 ### کلاینت‌ها
+
+### اندروید / لینوکس / ویندوز
+
+پنل برای هر دستگاه یک platform ثبت می‌کند و در مودال enrollment، URL سرور، device ID و توکن مربوط را نشان می‌دهد. platform فقط metadata است؛ همه از همان endpoint DoH یا agent محلی استفاده می‌کنند.
+
+- **اندروید:** اپی که custom DoH و HTTP Basic auth را پشتیبانی می‌کند (مثلاً AdGuard for Android، بسته به نسخه/تنظیمات). DoH URL، username = device ID، password = device token. اگر اپ فقط یک URL می‌پذیرد، userinfo را به‌عنوان آخرین راه تست کن؛ چون URL در لاگ/هیستوری می‌ماند، فیلدهای جدا ترجیح دارد.
+- **لینوکس:** باینری `devdns` لینوکس را روی دستگاه بگذار، agent را اجرا و resolver سیستم را به `127.0.0.1:53` بده:
+  ```bash
+  ./devdns -agent-only \
+    -agent-server https://dns.example.com/dns-query \
+    -agent-token DEVICE_TOKEN
+  ```
+  سپس `systemd-resolved`، `dnsmasq` یا resolver OS را روی `127.0.0.1:53` پیکربندی کن. دو listener روی پورت ۵۳ نباشد. اپ DoH با Basic auth گزینهٔ دیگر است.
+- **ویندوز:** `devdns-windows-amd64.exe` را بگذار و agent را به‌صورت scheduled task/service اجرا کن (یا از اپ DoH با Basic auth استفاده کن) و resolver را به `127.0.0.1:53` بده:
+  ```powershell
+  .\devdns-windows-amd64.exe -agent-only `
+    -agent-server https://dns.example.com/dns-query `
+    -agent-token DEVICE_TOKEN
+  ```
+  روی Wi-Fi و تنظیمات VPN/split-tunnel تست کن.
+- **iOS:** بخش AdGuard/اپ‌های DoH را ببین؛ پروفایل بومی معمولاً Basic auth ندارد.
 
 #### Agent محلی
 

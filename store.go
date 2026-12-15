@@ -37,6 +37,7 @@ type User struct {
 type Device struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	Platform  string `json:"platform,omitempty"`
 	TokenHash string `json:"token_hash"`
 	Enabled   bool   `json:"enabled"`
 	Created   string `json:"created"`
@@ -452,7 +453,40 @@ func (s *Store) ResetUserPassword(id, password string) error {
 	return fmt.Errorf("user not found")
 }
 
+func normalizePlatform(input string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(input))
+	switch p {
+	case "", "other":
+		return "other", nil
+	case "ios", "iphone", "ipad":
+		return "ios", nil
+	case "android":
+		return "android", nil
+	case "linux":
+		return "linux", nil
+	case "windows", "win":
+		return "windows", nil
+	default:
+		return "", fmt.Errorf("platform must be one of: ios, android, linux, windows, other")
+	}
+}
+
+func platformOf(d Device) string {
+	if d.Platform == "" {
+		return "other"
+	}
+	return d.Platform
+}
+
 func (s *Store) AddDevice(name string) (Device, string, error) {
+	return s.AddDeviceWithPlatform(name, "")
+}
+
+func (s *Store) AddDeviceWithPlatform(name, platform string) (Device, string, error) {
+	p, err := normalizePlatform(platform)
+	if err != nil {
+		return Device{}, "", err
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "device"
@@ -467,6 +501,7 @@ func (s *Store) AddDevice(name string) (Device, string, error) {
 	d := Device{
 		ID:        randomID(16),
 		Name:      name,
+		Platform:  p,
 		TokenHash: hashToken(token),
 		Enabled:   true,
 		Created:   time.Now().UTC().Format(time.RFC3339),
@@ -550,6 +585,18 @@ func (s *Store) RotateToken(id string) (Device, string, error) {
 }
 
 func (s *Store) UpdateDevice(id string, name string, enabled *bool) (Device, error) {
+	return s.UpdateDeviceFull(id, name, enabled, nil)
+}
+
+func (s *Store) UpdateDeviceFull(id string, name string, enabled *bool, platform *string) (Device, error) {
+	var p string
+	if platform != nil {
+		var err error
+		p, err = normalizePlatform(*platform)
+		if err != nil {
+			return Device{}, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Devices {
@@ -559,6 +606,9 @@ func (s *Store) UpdateDevice(id string, name string, enabled *bool) (Device, err
 			}
 			if enabled != nil {
 				s.data.Devices[i].Enabled = *enabled
+			}
+			if platform != nil {
+				s.data.Devices[i].Platform = p
 			}
 			if err := s.lockedSave(); err != nil {
 				return Device{}, err

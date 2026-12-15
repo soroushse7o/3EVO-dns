@@ -163,6 +163,7 @@ func (a *API) clientIP(r *http.Request) string {
 type deviceView struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	Platform  string `json:"platform"`
 	Enabled   bool   `json:"enabled"`
 	Created   string `json:"created"`
 	LastSeen  string `json:"last_seen,omitempty"`
@@ -195,7 +196,7 @@ type userView struct {
 
 func (a *API) deviceView(d Device, rules []Rule) deviceView {
 	vc := deviceView{
-		ID: d.ID, Name: d.Name, Enabled: d.Enabled, Created: d.Created,
+		ID: d.ID, Name: d.Name, Platform: platformOf(d), Enabled: d.Enabled, Created: d.Created,
 		LastSeen: d.LastSeen, Queries: d.Queries, Blocked: d.Blocked,
 	}
 	for _, r := range rules {
@@ -412,13 +413,19 @@ func (a *API) handleCreateDevice(w http.ResponseWriter, r *http.Request, u User)
 		return
 	}
 	var in struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Platform string `json:"platform"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	d, token, err := a.store.AddDevice(in.Name)
+	platform, err := normalizePlatform(in.Platform)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	d, token, err := a.store.AddDeviceWithPlatform(in.Name, platform)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -433,14 +440,24 @@ func (a *API) handleUpdateDevice(w http.ResponseWriter, r *http.Request, u User)
 	}
 	id := r.PathValue("id")
 	var in struct {
-		Name    string `json:"name"`
-		Enabled *bool  `json:"enabled"`
+		Name     string  `json:"name"`
+		Enabled  *bool   `json:"enabled"`
+		Platform *string `json:"platform"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	d, err := a.store.UpdateDevice(id, in.Name, in.Enabled)
+	var platform *string
+	if in.Platform != nil {
+		p, err := normalizePlatform(*in.Platform)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		platform = &p
+	}
+	d, err := a.store.UpdateDeviceFull(id, in.Name, in.Enabled, platform)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return

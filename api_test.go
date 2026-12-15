@@ -366,6 +366,42 @@ func TestQueryLogsPersist(t *testing.T) {
 	}
 }
 
+func TestDevicePlatforms(t *testing.T) {
+	store := newTestStore(t)
+	d, _, err := store.AddDeviceWithPlatform("pixel", "Android")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Platform != "android" {
+		t.Fatalf("platform = %q, want android", d.Platform)
+	}
+	if _, _, err := store.AddDeviceWithPlatform("bad", "watch"); err == nil {
+		t.Fatal("expected unsupported platform rejection")
+	}
+	legacy, _, err := store.AddDevice("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Platform != "other" {
+		t.Fatalf("legacy platform = %q, want other", legacy.Platform)
+	}
+	p := "windows"
+	updated, err := store.UpdateDeviceFull(d.ID, "", nil, &p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Platform != "windows" {
+		t.Fatalf("updated platform = %q, want windows", updated.Platform)
+	}
+	unchanged, err := store.UpdateDeviceFull(d.ID, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Platform != "windows" {
+		t.Fatalf("platform changed when not supplied: %q", unchanged.Platform)
+	}
+}
+
 func TestAddRuleValidatesPatterns(t *testing.T) {
 	store := newTestStore(t)
 	for _, pattern := range []string{"https://url.test", "[*.bad", "a b.test"} {
