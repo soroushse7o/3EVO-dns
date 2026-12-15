@@ -151,9 +151,9 @@ if [ -n "$ACME_DOMAIN" ]; then
   if [ -z "$ACME_EMAIL" ]; then echo "ACME_DOMAIN requires ACME_EMAIL" >&2; exit 1; fi
   EXTRA_ARGS="$EXTRA_ARGS -acme-domain $ACME_DOMAIN -acme-email $ACME_EMAIL -acme-http-listen $ACME_HTTP_LISTEN -acme-tls-listen $ACME_TLS_LISTEN"
 fi
-ACME_CAPABILITIES=""
-if [ -n "$ACME_DOMAIN" ]; then
-  ACME_CAPABILITIES="AmbientCapabilities=CAP_NET_BIND_SERVICE
+EXTRA_CAPABILITIES=""
+if [ -n "$DOT_LISTEN$DOQ_LISTEN$ACME_DOMAIN" ]; then
+  EXTRA_CAPABILITIES="AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 "
 fi
@@ -173,7 +173,7 @@ ExecStart=${BINARY} -listen ${LISTEN} -data ${DATA_DIR}/data.json -upstream ${UP
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
-${ACME_CAPABILITIES}PrivateTmp=true
+${EXTRA_CAPABILITIES}PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=${DATA_DIR}
