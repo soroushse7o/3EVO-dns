@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>device-dns panel</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main id="login-view" class="login-wrap hidden">
+    <form id="login-form" class="card login-card">
+      <div class="mark">DD</div>
+      <h1>device-dns</h1>
+      <p class="muted">Personal DNS with device identity, roles, rules and activity.</p>
+      <label>Username
+        <input id="username" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input id="password" type="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </main>
+
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="mark small">DD</span>
+        <div><strong>device-dns</strong><small>personal DNS + device policies</small></div>
+      </div>
+      <div class="row">
+        <span id="who" class="muted small"></span>
+        <button id="logout" class="ghost">Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="stats" class="stats"></section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Devices</h2>
+          <span class="muted">Each device gets a token, not an IP. Default policy is allow unless a rule blocks.</span>
+        </div>
+        <form id="device-form" class="inline-form">
+          <input id="device-name" placeholder="Device name (e.g. iPhone)" required>
+          <button type="submit">Add device</button>
+        </form>
+        <div id="devices" class="stack"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Rules</h2>
+          <span class="muted">Precedence: device block &gt; device allow &gt; global block &gt; global allow &gt; default allow.</span>
+        </div>
+        <form id="rule-form" class="grid-form">
+          <select id="rule-scope">
+            <option value="global">Global</option>
+            <option value="device">Device</option>
+          </select>
+          <select id="rule-device" disabled>
+            <option value="">Device</option>
+          </select>
+          <select id="rule-action">
+            <option value="block">Block</option>
+            <option value="allow">Allow</option>
+          </select>
+          <input id="rule-pattern" placeholder="example.com or *.example.com" required>
+          <input id="rule-priority" type="number" min="0" max="1000" value="0" title="Priority (lower wins)">
+          <input id="rule-note" placeholder="Note (optional)">
+          <button type="submit">Add rule</button>
+        </form>
+        <div id="rules" class="stack"></div>
+      </section>
+
+      <section id="users-card" class="card hidden">
+        <div class="card-head">
+          <h2>Users &amp; roles</h2>
+          <span class="muted">admin: everything · operator: devices/rules/logs · viewer: read-only</span>
+        </div>
+        <form id="user-form" class="inline-form">
+          <input id="user-username" placeholder="username" required>
+          <input id="user-password" type="password" placeholder="password (8+)" required>
+          <select id="user-role">
+            <option value="operator">operator</option>
+            <option value="viewer">viewer</option>
+            <option value="admin">admin</option>
+          </select>
+          <button type="submit">Add user</button>
+        </form>
+        <div id="users" class="stack"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Recent queries</h2>
+          <span class="muted">Last 200, kept in the local state file.</span>
+        </div>
+        <div class="row">
+          <select id="log-device"><option value="">All devices</option></select>
+          <select id="log-action">
+            <option value="">All actions</option>
+            <option value="allow">allow</option>
+            <option value="block">block</option>
+            <option value="error">error</option>
+          </select>
+          <button id="refresh-logs" class="ghost small" type="button">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Device</th><th>Domain</th><th>Type</th><th>Action</th><th>Rule</th><th>Upstream</th></tr></thead>
+            <tbody id="logs"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="token-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h2 id="token-title">Device enrollment</h2>
+      <p class="muted">Copy these values now. The token is shown once; store it like a password.</p>
+      <label>Server URL (DoH)
+        <input id="token-server" readonly>
+      </label>
+      <label>Device ID / Basic username
+        <input id="token-username" readonly>
+      </label>
+      <label>Device token / Basic password
+        <input id="token-value" readonly>
+      </label>
+      <div class="row">
+        <button id="copy-server" type="button">Copy URL</button>
+        <button id="copy-token" type="button">Copy token</button>
+      </div>
+      <p class="muted small">On a computer/router, run the agent with the URL and token, then point the OS DNS resolver at 127.0.0.1:53. Example:<br>
+        <code id="agent-command"></code>
+      </p>
+      <p class="muted small">iOS: use a client app that can send HTTP Basic auth (e.g. AdGuard for iOS with custom DoH, if your version supports username/password fields): username = device ID, password = token. Native iOS DNS profiles generally do not support custom headers/basic auth; if yours does not, use an app that does.</p>
+      <div class="row end">
+        <button id="close-token" type="button" class="ghost">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

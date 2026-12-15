@@ -1,0 +1,427 @@
+const $ = (id) => document.getElementById(id);
+const $rules = $("rules");
+let current = null;
+let devices = [];
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function toast(message) {
+  const t = $("toast");
+  t.textContent = message;
+  t.classList.remove("hidden");
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => t.classList.add("hidden"), 3200);
+}
+
+async function api(path, options = {}) {
+  const opts = { credentials: "same-origin", ...options };
+  if (opts.body && typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+  if (opts.body && !opts.headers) opts.headers = {};
+  if (opts.body) opts.headers["Content-Type"] = "application/json";
+  const res = await fetch(path, opts);
+  if (res.status === 401) {
+    showLogin();
+    throw new Error("unauthorized");
+  }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+function showLogin() {
+  $("app-view").classList.add("hidden");
+  $("login-view").classList.remove("hidden");
+  $("password").value = "";
+  $("login-error").textContent = "";
+}
+
+function showApp() {
+  $("login-view").classList.add("hidden");
+  $("app-view").classList.remove("hidden");
+  $("who").textContent = current ? `${current.username} · ${current.role}` : "";
+    applyRole();
+  }
+
+function setError(message) {
+  $("login-error").textContent = message || "";
+}
+
+function canManage() {
+  return current?.role === "admin" || current?.role === "operator";
+}
+
+function applyRole() {
+  const manage = canManage();
+  $("device-form").classList.toggle("hidden", !manage);
+  $("rule-form").classList.toggle("hidden", !manage);
+  $("users-card").classList.toggle("hidden", current?.role !== "admin");
+}
+
+function renderStats(s) {
+  $("stats").innerHTML = `
+    <div class="stat"><span>Devices</span><strong>${s.devices}</strong><small>${canManage() ? "manageable" : "read-only"}</small></div>
+    <div class="stat"><span>Queries</span><strong>${Number(s.queries).toLocaleString()}</strong><small>seen by panel</small></div>
+    <div class="stat"><span>Blocked</span><strong>${Number(s.blocked).toLocaleString()}</strong><small>NXDOMAIN responses</small></div>
+    <div class="stat"><span>Rules / users</span><strong>${s.rules} / ${s.users}</strong><small>global + device rules</small></div>
+  `;
+}
+
+function renderDevices(list) {
+  devices = list;
+  const box = $("devices");
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">No devices yet. Add one, then enroll the device with its token.</p>';
+    return;
+  }
+  box.innerHTML = list.map((d) => `
+    <div class="device" data-id="${esc(d.id)}">
+      <div class="device-main">
+        <div class="row"><strong class="device-name">${esc(d.name)}</strong>
+                  ${canManage() ? `<label class="switch"><input type="checkbox" data-action="toggle" ${d.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${d.enabled ? "enabled" : "disabled"}</span>`}
+                </div>
+        <small class="muted">ID ${esc(d.id)} · ${d.queries} queries · ${d.blocked} blocked · ${d.rule_count} device rules</small>
+        <small class="muted">last seen ${esc(d.last_seen || "—")}</small>
+      </div>
+      <div class="row">
+        ${canManage() ? '<button class="ghost small" data-action="rotate">Rotate token</button>' : ""}
+        ${canManage() ? '<button class="danger small" data-action="delete">Delete</button>' : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+function renderRules(rules) {
+  const box = $("rules");
+  if (!rules.length) {
+    box.innerHTML = '<p class="muted">No rules yet. With no rules, all domains are allowed.</p>';
+    return;
+  }
+  box.innerHTML = rules.map((r) => `
+    <div class="rule" data-id="${esc(r.id)}">
+      <div class="rule-main">
+        <div class="row">
+          <span class="badge ${esc(r.action)}">${esc(r.action)}</span>
+          <strong>${esc(r.pattern)}</strong>
+          <small class="muted">${esc(r.scope)}${r.device_name ? " · " + esc(r.device_name) : ""}</small>
+        </div>
+        <small class="muted">priority ${r.priority} · ${r.enabled ? "enabled" : "disabled"}${r.note ? " · " + esc(r.note) : ""}</small>
+      </div>
+      <div class="row">
+              ${canManage() ? `<label class="switch"><input type="checkbox" data-action="rule-toggle" ${r.enabled ? "checked" : ""}><span></span></label>` : `<span class="muted small">${r.enabled ? "enabled" : "disabled"}</span>`}
+              ${canManage() ? '<button class="danger small" data-action="rule-delete">Delete</button>' : ""}
+            </div>
+    </div>
+  `).join("");
+}
+
+function renderUsers(users) {
+  const box = $("users");
+  if (!users.length) {
+    box.innerHTML = '<p class="muted">No users yet.</p>';
+    return;
+  }
+  box.innerHTML = users.map((u) => `
+    <div class="rule" data-id="${esc(u.id)}">
+      <div class="rule-main">
+        <div class="row"><strong>${esc(u.username)}</strong>
+          <span class="badge ${esc(u.role)}">${esc(u.role)}</span>
+          <small class="muted">${u.active ? "active" : "disabled"}</small>
+        </div>
+        <small class="muted">last login ${esc(u.last_login || "—")}</small>
+      </div>
+      <div class="row">
+        <select data-action="user-role">
+          <option value="admin" ${u.role === "admin" ? "selected" : ""}>admin</option>
+          <option value="operator" ${u.role === "operator" ? "selected" : ""}>operator</option>
+          <option value="viewer" ${u.role === "viewer" ? "selected" : ""}>viewer</option>
+        </select>
+        <label class="switch"><input type="checkbox" data-action="user-active" ${u.active ? "checked" : ""}><span></span></label>
+        ${canManage() ? '<button class="ghost small" data-action="user-password">Reset password</button>' : ""}
+        ${canManage() ? '<button class="danger small" data-action="user-delete">Delete</button>' : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+function populateRuleDevices(selected = "") {
+  const sel = $("rule-device");
+  sel.innerHTML = '<option value="">Device</option>' + devices.map((d) =>
+    `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)} (${esc(d.id.slice(0, 8))})</option>`
+  ).join("");
+  syncRuleDevice();
+}
+
+function syncRuleDevice() {
+  const scope = $("rule-scope").value;
+  $("rule-device").disabled = scope !== "device";
+  if (scope === "global") $("rule-device").value = "";
+}
+
+function renderLogs(logs) {
+  const box = $("logs");
+  if (!logs.length) {
+    box.innerHTML = '<tr><td colspan="7" class="muted">No queries yet.</td></tr>';
+    return;
+  }
+  box.innerHTML = logs.map((l) => `
+    <tr>
+      <td class="nowrap">${esc(l.ts)}</td>
+      <td>${esc(l.device)}</td>
+      <td><code>${esc(l.domain)}</code></td>
+      <td>${esc(l.qtype)}</td>
+      <td><span class="badge ${esc(l.action)}">${esc(l.action)}</span></td>
+      <td class="muted small">${esc(l.rule_pattern || (l.rule_id === "default" ? "default" : l.rule_id || "—"))}</td>
+      <td class="muted small">${esc(l.upstream || "—")}</td>
+    </tr>
+  `).join("");
+}
+
+async function loadLogs() {
+  const params = new URLSearchParams();
+  const device = $("log-device").value;
+  const action = $("log-action").value;
+  if (device) params.set("device", device);
+  if (action) params.set("action", action);
+  params.set("limit", "200");
+  renderLogs(await api(`/api/logs?${params}`));
+}
+
+async function loadAll() {
+  const [summary, list, rules, logs] = await Promise.all([
+    api("/api/summary"),
+    api("/api/devices"),
+    api("/api/rules"),
+    api("/api/logs?limit=1"),
+  ]);
+  renderStats(summary);
+  renderDevices(list);
+  renderRules(rules);
+  populateRuleDevices();
+  if (current?.role === "admin") {
+    renderUsers(await api("/api/users"));
+  }
+  $("log-device").innerHTML = '<option value="">All devices</option>' + list.map((d) =>
+    `<option value="${esc(d.id)}">${esc(d.name)}</option>`
+  ).join("");
+  await loadLogs();
+}
+
+function showToken(title, device, token) {
+  $("token-title").textContent = title;
+  $("token-server").value = `${location.origin}/dns-query`;
+  $("token-username").value = device.id;
+  $("token-value").value = token;
+  $("agent-command").textContent = `devdns -agent-only -agent-server "${location.origin}/dns-query" -agent-token "${token}"`;
+  $("token-modal").classList.remove("hidden");
+}
+
+async function copy(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch (_) {
+    toast("Copy failed; select the text manually");
+  }
+  if (button) {
+    const old = button.textContent;
+    button.textContent = "Copied";
+    setTimeout(() => { button.textContent = old; }, 1200);
+  }
+}
+
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  setError("");
+  try {
+    const me = await api("/api/login", {
+      method: "POST",
+      body: { username: $("username").value, password: $("password").value },
+    });
+    current = me;
+    showApp();
+    await loadAll();
+  } catch (err) {
+    setError(err.message);
+  }
+});
+
+$("logout").addEventListener("click", async () => {
+  try { await api("/api/logout", { method: "POST" }); } catch (_) {}
+  current = null;
+  showLogin();
+});
+
+$("device-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const result = await api("/api/devices", { method: "POST", body: { name: $("device-name").value } });
+    $("device-name").value = "";
+    showToken("Device added — copy the enrollment values", result.device, result.token);
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("devices").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const id = btn.closest("[data-id]").dataset.id;
+  try {
+    if (btn.dataset.action === "rotate") {
+      const result = await api(`/api/devices/${encodeURIComponent(id)}/rotate`, { method: "POST" });
+      showToken("Token rotated — update the device with the new values", result.device, result.token);
+    } else if (btn.dataset.action === "delete") {
+      if (!confirm("Delete this device, its rules and its tokens?")) return;
+      await api(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadAll();
+    }
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("devices").addEventListener("change", async (e) => {
+  const box = e.target.closest('input[data-action="toggle"]');
+  if (!box) return;
+  const id = box.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/devices/${encodeURIComponent(id)}`, { method: "PATCH", body: { enabled: box.checked } });
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("rule-scope").addEventListener("change", () => {
+  syncRuleDevice();
+  if ($("rule-scope").value === "global") $("rule-device").value = "";
+});
+
+$("rule-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const scope = $("rule-scope").value;
+  const body = {
+    scope,
+    device_id: scope === "device" ? $("rule-device").value : "",
+    action: $("rule-action").value,
+    pattern: $("rule-pattern").value,
+    priority: Number($("rule-priority").value || 0),
+    note: $("rule-note").value,
+  };
+  try {
+    await api("/api/rules", { method: "POST", body });
+    $("rule-pattern").value = "";
+    $("rule-note").value = "";
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$rules.addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const id = btn.closest("[data-id]").dataset.id;
+  try {
+    if (btn.dataset.action === "rule-delete") {
+      if (!confirm("Delete this rule?")) return;
+      await api(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
+    }
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$rules.addEventListener("change", async (e) => {
+  const box = e.target.closest('input[data-action="rule-toggle"]');
+  if (!box) return;
+  const id = box.closest("[data-id]").dataset.id;
+  try {
+    await api(`/api/rules/${encodeURIComponent(id)}`, { method: "PATCH", body: { enabled: box.checked } });
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("user-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/users", {
+      method: "POST",
+      body: {
+        username: $("user-username").value,
+        password: $("user-password").value,
+        role: $("user-role").value,
+      },
+    });
+    $("user-username").value = "";
+    $("user-password").value = "";
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("users").addEventListener("change", async (e) => {
+  const row = e.target.closest("[data-id]");
+  if (!row) return;
+  const id = row.dataset.id;
+  try {
+    if (e.target.dataset.action === "user-role") {
+      await api(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: { role: e.target.value } });
+    } else if (e.target.dataset.action === "user-active") {
+      await api(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: { active: e.target.checked } });
+    }
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("users").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const id = btn.closest("[data-id]").dataset.id;
+  try {
+    if (btn.dataset.action === "user-delete") {
+      if (!confirm("Delete this user?")) return;
+      await api(`/api/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+    } else if (btn.dataset.action === "user-password") {
+      const pw = prompt("New password for this user (8+ characters):");
+      if (!pw) return;
+      await api(`/api/users/${encodeURIComponent(id)}/password`, { method: "POST", body: { password: pw } });
+    }
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("refresh-logs").addEventListener("click", loadLogs);
+$("log-device").addEventListener("change", loadLogs);
+$("log-action").addEventListener("change", loadLogs);
+
+$("copy-server").addEventListener("click", (e) => copy($("token-server").value, e.target));
+$("copy-token").addEventListener("click", (e) => copy($("token-value").value, e.target));
+$("close-token").addEventListener("click", () => $("token-modal").classList.add("hidden"));
+
+(async function init() {
+  try {
+    current = await api("/api/me");
+    showApp();
+    await loadAll();
+  } catch (_) {
+    showLogin();
+  }
+})();

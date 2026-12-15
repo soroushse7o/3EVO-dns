@@ -1,0 +1,199 @@
+package main
+
+import (
+	"encoding/base64"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+type DohServer struct {
+	store     *Store
+	upstreams []string
+	udpClient *dns.Client
+	tcpClient *dns.Client
+}
+
+func NewDohServer(store *Store, upstreams []string) *DohServer {
+	return &DohServer{
+		store:     store,
+		upstreams: upstreams,
+		udpClient: &dns.Client{Net: "udp", Timeout: 3 * time.Second},
+		tcpClient: &dns.Client{Net: "tcp", Timeout: 3 * time.Second},
+	}
+}
+
+func decodeDNSParam(s string) ([]byte, error) {
+	if b, err := base64.RawURLEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	if b, err := base64.URLEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.StdEncoding.DecodeString(s)
+}
+
+func deviceToken(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); h != "" {
+		const prefix = "Bearer "
+		if strings.HasPrefix(h, prefix) {
+			return strings.TrimSpace(h[len(prefix):])
+		}
+	}
+	return strings.TrimSpace(r.Header.Get("X-Device-Token"))
+}
+
+// deviceFromRequest accepts either a Bearer token or HTTP Basic auth.
+// Basic is useful for iOS clients (for example AdGuard for iOS) that cannot
+// send a custom Authorization header scheme but can send user/password.
+func deviceFromRequest(r *http.Request, store *Store) (Device, bool) {
+	if tok := deviceToken(r); tok != "" {
+		if d, ok := store.DeviceByToken(tok); ok {
+			return d, true
+		}
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Basic ") {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(h[len("Basic "):]))
+		if err == nil {
+			username, password, ok := strings.Cut(string(raw), ":")
+			if ok {
+				if d, ok := store.DeviceByBasic(username, password); ok {
+					return d, true
+				}
+			}
+		}
+	}
+	return Device{}, false
+}
+
+func (s *DohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		w.Header().Set("Allow", "POST, GET")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var msg dns.Msg
+	if r.Method == http.MethodPost {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 32<<10))
+		if err != nil {
+			http.Error(w, "cannot read body", http.StatusBadRequest)
+			return
+		}
+		if err := msg.Unpack(body); err != nil {
+			http.Error(w, "invalid DNS message", http.StatusBadRequest)
+			return
+		}
+	} else {
+		raw := r.URL.Query().Get("dns")
+		if raw == "" {
+			http.Error(w, "missing dns parameter", http.StatusBadRequest)
+			return
+		}
+		rawBody, err := decodeDNSParam(raw)
+		if err != nil {
+			http.Error(w, "invalid dns parameter", http.StatusBadRequest)
+			return
+		}
+		if err := msg.Unpack(rawBody); err != nil {
+			http.Error(w, "invalid DNS message", http.StatusBadRequest)
+			return
+		}
+	}
+
+	device, ok := deviceFromRequest(r, s.store)
+	if !ok {
+		w.Header().Set("WWW-Authenticate", `Basic realm="device-dns"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !device.Enabled {
+		http.Error(w, "device disabled", http.StatusForbidden)
+		return
+	}
+	if len(msg.Question) != 1 {
+		http.Error(w, "exactly one question is required", http.StatusBadRequest)
+		return
+	}
+
+	q := msg.Question[0]
+	domain := strings.ToLower(strings.TrimSuffix(q.Name, "."))
+	action, ruleID, rulePattern := s.store.Evaluate(domain, device.ID)
+	upstream := ""
+	var resp *dns.Msg
+	var err error
+
+	if action == "block" {
+		resp = blockedResponse(&msg)
+	} else {
+		resp, upstream, err = s.resolve(&msg)
+		if err != nil {
+			resp = new(dns.Msg)
+			resp.SetRcode(&msg, dns.RcodeServerFailure)
+			resp.RecursionAvailable = true
+			action = "error"
+		}
+	}
+
+	if err := s.store.NoteQuery(device, domain, dns.TypeToString[q.Qtype], action, upstream, ruleID, rulePattern); err != nil {
+		log.Printf("persist query log: %v", err)
+	}
+
+	w.Header().Set("Content-Type", "application/dns-message")
+	w.WriteHeader(http.StatusOK)
+	buf, err := resp.Pack()
+	if err != nil {
+		http.Error(w, "cannot pack response", http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(buf)
+}
+
+func blockedResponse(req *dns.Msg) *dns.Msg {
+	m := new(dns.Msg)
+	m.SetRcode(req, dns.RcodeNameError)
+	m.RecursionAvailable = true
+	return m
+}
+
+func (s *DohServer) resolve(msg *dns.Msg) (*dns.Msg, string, error) {
+	var last error
+	for _, upstream := range s.upstreams {
+		if upstream == "" {
+			continue
+		}
+		resp, _, err := s.udpClient.Exchange(msg, upstream)
+		if err == nil && resp != nil {
+			if !resp.Truncated {
+				return resp, upstream, nil
+			}
+			log.Printf("upstream %s returned truncated UDP response; retrying over TCP", upstream)
+			tcpResp, _, tcpErr := s.tcpClient.Exchange(msg, upstream)
+			if tcpErr == nil && tcpResp != nil {
+				return tcpResp, upstream, nil
+			}
+			if tcpErr != nil {
+				last = tcpErr
+			} else {
+				last = errors.New("truncated response over TCP")
+			}
+			continue
+		}
+		last = err
+
+		resp, _, err = s.tcpClient.Exchange(msg, upstream)
+		if err == nil && resp != nil {
+			return resp, upstream, nil
+		}
+		last = err
+	}
+	if last == nil {
+		last = errors.New("no upstream configured")
+	}
+	return nil, "", last
+}
