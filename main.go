@@ -195,6 +195,12 @@ func main() {
 
 	if acmeTLS != nil {
 		go func() {
+			log.Printf("panel HTTP on http://%s (ACME mode; useful for Cloudflare origin on this port)", *listen)
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("HTTP panel: %v", err)
+			}
+		}()
+		go func() {
 			log.Printf("panel/HTTPS/DoH on https://%s (ACME)", *acmeTLSListen)
 			tlsSrv := &http.Server{
 				Addr:              *acmeTLSListen,

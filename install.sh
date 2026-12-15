@@ -14,7 +14,9 @@ if [ -z "${LISTEN:-}" ] && [ -f "$ENV_FILE" ]; then
   # shellcheck disable=SC1090
   . "$ENV_FILE"
 fi
-LISTEN="${LISTEN:-127.0.0.1:8080}"
+if [ -z "${LISTEN:-}" ]; then
+  if [ -n "${ACME_DOMAIN:-}" ]; then LISTEN=0.0.0.0:8080; else LISTEN=127.0.0.1:8080; fi
+fi
 UPSTREAM="${UPSTREAM:-1.1.1.1:53,8.8.8.8:53}"
 DOT_LISTEN="${DOT_LISTEN:-}"
 DOQ_LISTEN="${DOQ_LISTEN:-}"
