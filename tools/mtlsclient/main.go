@@ -20,6 +20,7 @@ func main() {
 	caFile := flag.String("ca", "ca.crt", "CA certificate PEM")
 	certFile := flag.String("cert", "client.crt", "client certificate PEM")
 	keyFile := flag.String("key", "client.key", "client key PEM")
+	serverName := flag.String("servername", "localhost", "TLS server name")
 	name := flag.String("name", "example.com", "query name")
 	qtype := flag.String("type", "A", "query type")
 	flag.Parse()
@@ -28,7 +29,10 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	pool := x509.NewCertPool()
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
 	if !pool.AppendCertsFromPEM(caPEM) {
 		panic("bad CA")
 	}
@@ -39,7 +43,7 @@ func main() {
 	cfg := &tls.Config{
 		RootCAs:      pool,
 		Certificates: []tls.Certificate{cert},
-		ServerName:   "localhost",
+		ServerName:   *serverName,
 		NextProtos:   []string{"doq"},
 	}
 	msg := new(dns.Msg)

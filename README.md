@@ -670,6 +670,14 @@ make build
 ---
 
 Security note: this is DNS filtering/control, not a full firewall/antivirus. A device token grants DNS resolution for that device, not arbitrary server/API access. Keep `data.json` private, use HTTPS, rotate tokens, and review rules/logs regularly.
+### mTLS diagnostic client
+
+`tools/mtlsclient` is a small DoT/DoQ client that presents a device certificate and prints answers. It also trusts the system roots in addition to `-ca`, so it works with ACME public certs:
+
+```bash
+go run ./tools/mtlsclient -proto doq -addr dns.example.com:853 -servername dns.example.com   -ca ca.crt -cert client.crt -key client.key -name example.com -type A
+```
+
 ## License
 
 MIT. See `LICENSE`.
